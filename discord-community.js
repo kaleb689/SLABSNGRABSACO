@@ -34,6 +34,17 @@ import {
 } from "./target-master-picker.js";
 
 const API = "https://discord.com/api/v10";
+
+// Drawing-entry notices are not allowed in the configured Success channel.
+export function isJoinedDrawingSuccessPost(message) {
+  const hasPhrase = value => /\bjoined\s+drawing\b/i.test(String(value ?? "").replace(/[*_`~\u200b-\u200d\ufeff]/g, "").replace(/\s+/g, " "));
+  if (hasPhrase(message?.content)) return true;
+  return (Array.isArray(message?.embeds) ? message.embeds : []).some(embed =>
+    [embed?.title, embed?.description, embed?.author?.name, embed?.footer?.text,
+      ...(Array.isArray(embed?.fields) ? embed.fields.flatMap(field => [field?.name, field?.value]) : [])
+    ].some(hasPhrase));
+}
+
 // Retry-After from Discord's JSON body and headers is in seconds.
 export function discordApiRequestPolicy(route,method="GET"){
   const parts=String(route).split("?")[0].split("/");
@@ -1135,6 +1146,63 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
       return response.status === 204 ? null : response.json();
     }
   }
+  // Restrict moderation to the configured Success channel. The source
+  // checkout ledger, other channels, and legitimate checkout posts are untouched.
+  let joinedDrawingSweepBusy = false;
+  let joinedDrawingHistoryComplete = false;
+  let joinedDrawingSweepNewest = null;
+  async function removeJoinedDrawingSuccessPost(message, successChannelId) {
+    if (String(message?.channel_id || "") !== String(successChannelId) ||
+        !/^\d{17,22}$/.test(String(successChannelId)) ||
+        !/^\d{17,22}$/.test(String(message?.id || "")) ||
+        !isJoinedDrawingSuccessPost(message)) return false;
+    try {
+      await api("/channels/" + successChannelId + "/messages/" + message.id, "DELETE");
+      return true;
+    } catch (error) {
+      if (/HTTP 404\b/.test(String(error?.message || ""))) return false;
+      throw error;
+    }
+  }
+  async function sweepJoinedDrawingSuccessPosts() {
+    if (!guildId || joinedDrawingSweepBusy) return;
+    joinedDrawingSweepBusy = true;
+    try {
+      const successChannelId = String(await getChannelId());
+      if (!/^\d{17,22}$/.test(successChannelId)) return;
+      const prior = joinedDrawingHistoryComplete ? joinedDrawingSweepNewest : null;
+      let before = null, newest = null, checked = 0, removed = 0, complete = false;
+      while (!complete) {
+        const messages = await api("/channels/" + successChannelId +
+          "/messages?limit=100" + (before ? "&before=" + before : ""));
+        if (!Array.isArray(messages)) throw new Error("Success history response was not an array");
+        if (!messages.length) break;
+        if (!newest) newest = String(messages[0].id);
+        for (const message of messages) {
+          if (prior && BigInt(message.id) <= BigInt(prior)) {
+            complete = true;
+            break;
+          }
+          checked++;
+          if (await removeJoinedDrawingSuccessPost(message, successChannelId)) removed++;
+        }
+        if (complete || messages.length < 100) break;
+        const next = String(messages[messages.length - 1].id);
+        if (!/^\d{17,22}$/.test(next) || next === before)
+          throw new Error("Success history pagination did not advance");
+        before = next;
+      }
+      if (!joinedDrawingHistoryComplete || removed)
+        console.info("Discord Success Joined Drawing cleanup:", JSON.stringify({checked, removed, fullHistory: !joinedDrawingHistoryComplete}));
+      joinedDrawingSweepNewest = newest || joinedDrawingSweepNewest;
+      joinedDrawingHistoryComplete = true;
+    } catch (error) {
+      console.error("Discord Success Joined Drawing cleanup failed:", error?.message || "unknown error");
+    } finally {
+      joinedDrawingSweepBusy = false;
+    }
+  }
+
   // Discord adds link previews to a new message a moment after it is posted.
   // Wait briefly (at most ~7.5s) so the product pictures can be collected.
   async function waitForLinkPreviews(message) {
@@ -2469,6 +2537,9 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
   const mention = id => `<@${id}>`;
   async function sendMessage(channelId, content, extras = {}) {
     const { users = [], ...other } = extras;
+    if (isJoinedDrawingSuccessPost({content, ...other}) &&
+        String(channelId) === String(await getChannelId()))
+      throw new Error("Joined Drawing posts are blocked in Discord Success.");
     return api(`/channels/${channelId}/messages`, "POST", { content, allowed_mentions: { parse: [], users }, ...other });
   }
   const panelFile = path.join(dataDir, "discord-channel-panels.json");
@@ -5792,6 +5863,11 @@ Answer general website and Discord questions broadly: navigation, step-by-step s
             if (typeof onAppSupportReply === "function" &&
               await onAppSupportReply(packet.d) === true) return;
             const successChannelId = String(await getChannelId());
+            if (String(packet.d?.channel_id || "") === successChannelId &&
+                isJoinedDrawingSuccessPost(packet.d)) {
+              await removeJoinedDrawingSuccessPost(packet.d, successChannelId);
+              return;
+            }
             const checkoutSourceId = String(process.env.DISCORD_CHECKOUT_SOURCE_CHANNEL_ID || "").trim();
             if (
               typeof onSuccessMessage === "function" &&
@@ -5804,6 +5880,18 @@ Answer general website and Discord questions broadly: navigation, step-by-step s
               if (!await onPublicMessage(packet.d)) await onQuestionMessage(packet.d);
             }
           })().catch(error => console.error("Discord public message handling:", error.message));
+          if (packet.t === "MESSAGE_UPDATE" && packet.d?.guild_id === guildId) {
+            void (async () => {
+              const successChannelId = String(await getChannelId());
+              if (String(packet.d?.channel_id || "") !== successChannelId ||
+                  !/^\d{17,22}$/.test(String(packet.d?.id || ""))) return;
+              const message = await api("/channels/" + successChannelId + "/messages/" + packet.d.id);
+              await removeJoinedDrawingSuccessPost(message, successChannelId);
+            })().catch(error => {
+              if (!/HTTP 404\b/.test(String(error?.message || "")))
+                console.error("Discord Success edited post cleanup:", error.message);
+            });
+          }
           if (packet.t === "MESSAGE_UPDATE" && packet.d?.guild_id === guildId && dropChannelIds.has(packet.d.channel_id)) {
             void api(`/channels/${packet.d.channel_id}/messages/${packet.d.id}`)
               .then(async message => {
@@ -6027,6 +6115,7 @@ Answer general website and Discord questions broadly: navigation, step-by-step s
       // a long startup maintenance window.
       await connect();
       console.log("Discord gateway connection started before maintenance.");
+      void sweepJoinedDrawingSuccessPosts();
       void verifyAiConnection();
       await initializeTargetMaster().catch(error => console.error("Target master initialization:", error.message));
       stockRepairReady=true;
@@ -6063,6 +6152,7 @@ Answer general website and Discord questions broadly: navigation, step-by-step s
   setInterval(() => void refreshTcgcsvMarket(), 24 * 60 * 60 * 1000).unref?.();
   setInterval(() => void refreshTargetSkuPrices(), 24 * 60 * 60 * 1000).unref?.();
   setInterval(syncAll, 60000).unref?.();
+  setInterval(() => void sweepJoinedDrawingSuccessPosts(), 2 * 60000).unref?.();
   setInterval(()=>void refreshChristmasBranding(),60*60*1000).unref?.();
   // Periodic idempotent safety net for messages missed while a deployment
   // temporarily disconnects the gateway. Never formats arbitrary chat text.
