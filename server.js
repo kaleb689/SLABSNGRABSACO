@@ -39552,7 +39552,14 @@ async function clearBotHitMessages(token, channelId) {
 // cannot be mirrored just because an earlier green webhook existed.
 // Keep the legacy 11-message baseline for audit; never clear or replay already
 // sent messages when migrating to full historical backfill.
+// Outbound checkout alerts are opt-in. Keep the original Discord ingestion,
+// Success ledger, app notifications, and shipping updates independent.
+function discordCheckoutNotificationsEnabled() {
+  return String(process.env.DISCORD_CHECKOUT_NOTIFICATIONS_ENABLED || "").trim().toLowerCase() === "true";
+}
+
 async function mirrorDiscordCheckoutHits(records, token, sourceChannelId) {
+  if (!discordCheckoutNotificationsEnabled()) return null;
   if (!token || !Array.isArray(records) || !records.length ||
       !/^\d{17,22}$/.test(String(sourceChannelId || ""))) return null;
 
@@ -41447,6 +41454,7 @@ function safeSuccessCheckout(
 async function sendDiscordSuccessNotification(
   record
 ) {
+  if (!discordCheckoutNotificationsEnabled()) return false;
   const webhookUrl =
     String(
       process.env
@@ -41799,6 +41807,9 @@ app.post(
   requireAdmin,
   async (req, res) => {
     try {
+      if (!discordCheckoutNotificationsEnabled()) {
+        return res.status(409).json({ ok: false, error: "Discord checkout notifications are disabled." });
+      }
       const configured =
         Boolean(
           String(
@@ -51316,11 +51327,15 @@ await initializeArrayFile(
         scheduledPromotionCheck.unref?.();
         startShippingTrackerScheduler();
         startOfficialCarrierTrackingScheduler();
-        startCheckoutDmSummaryScheduler({
-          dataDir: DATA_DIR,
-          token: String(process.env.DISCORD_BOT_TOKEN || "").trim(),
-          getAccounts: getCustomerAccounts
-        });
+        if (discordCheckoutNotificationsEnabled()) {
+          startCheckoutDmSummaryScheduler({
+            dataDir: DATA_DIR,
+            token: String(process.env.DISCORD_BOT_TOKEN || "").trim(),
+            getAccounts: getCustomerAccounts
+          });
+        } else {
+          console.log("Outbound Discord checkout notifications disabled.");
+        }
         startMembershipLapseNotificationScheduler({
           dataDir: DATA_DIR,
           token: String(process.env.DISCORD_BOT_TOKEN || "").trim(),
