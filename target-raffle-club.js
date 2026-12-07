@@ -34,7 +34,7 @@ export function selectRaffleQuantity(item, {userId, accountId, name, qty, joinId
 }
 
 export function registerTargetRaffleClub({app, stripe, requireCustomer, requireAdmin, dataDir,
-  baseUrl, getAccounts, getActiveMemberProfiles,
+  baseUrl, getAccounts, getActiveMemberProfiles, salesClosed = false,
   memberPriceId = process.env.STRIPE_RAFFLE_CLUB_MEMBER_PRICE_ID,
   standalonePriceId = process.env.STRIPE_RAFFLE_CLUB_STANDALONE_PRICE_ID}) {
   const subscribersPath=path.join(dataDir,"target-raffle-subscribers.json");
@@ -260,6 +260,10 @@ export function registerTargetRaffleClub({app, stripe, requireCustomer, requireA
     const reply=message=>discord.api(endpoint,"POST",{type:4,data:{content:message,flags:64,allowed_mentions:{parse:[]}}});
     const owner=userId===discord.ownerId;
     try{
+      if(salesClosed && /^(raffle:create|raffle:qty:|raffle:submit:|raffle:role)/.test(action)){
+        await reply("New purchases are available in the Raffle Shop at "+baseUrl+"/target-raffle-club.html.");
+        return true;
+      }
       if(action==="raffle:role"&&d.type===3){
         if(!await linked(userId)){await reply("Link your Discord and purchase Target Raffle Club at "+baseUrl+"/target-raffle-club.html");return true;}
         await discord.api("/guilds/"+discord.guildId+"/members/"+userId+"/roles/"+discord.roleId,"PUT");
@@ -361,7 +365,13 @@ export function registerTargetRaffleClub({app, stripe, requireCustomer, requireA
     }
     discord={api,guildId:String(guildId),appId:String(appId),
       ownerId:String(ownerId),roleId:String(role.id),channelId:String(channel.id)};
-    const intro={
+    const intro=salesClosed ? {
+      content: "**Raffle Shop is open for new purchases.** Existing billing and orders are available on the website.",
+      allowed_mentions:{parse:[]},
+      components:[{type:1,components:[
+        {type:2,style:5,label:"Open Raffle Shop",url:baseUrl+"/target-raffle-club.html"}
+      ]}]
+    } : {
       allowed_mentions:{parse:[]},
       content:"🎯 **TARGET RAFFLE CLUB**\n**$5/month** for existing paid ACO members; **$20/month** for standalone subscribers.\n\n"+
         "The owner posts individual SKU prices below. Select each desired SKU and quantity, or choose **0** to remove an unpaid selection. "+
@@ -383,7 +393,7 @@ export function registerTargetRaffleClub({app, stripe, requireCustomer, requireA
       const p=await api("/channels/"+channel.id+"/messages","POST",intro);
       await save(panelPath,{channelId:channel.id,messageId:p.id});
     }
-    for(const item of await items()){
+    for(const item of salesClosed ? [] : await items()){
       if(item.messageId)continue;
       try{
         const p=await api("/channels/"+channel.id+"/messages","POST",payload(item));
@@ -398,7 +408,7 @@ export function registerTargetRaffleClub({app, stripe, requireCustomer, requireA
   }
   app.get("/api/public/raffle-club/offer",async(_req,res)=>{
     let available=false;
-    try{await Promise.all([stripePrice("member"),stripePrice("standalone")]);available=true;}
+    try{if(!salesClosed){await Promise.all([stripePrice("member"),stripePrice("standalone")]);available=true;}}
     catch{}
     res.setHeader("Cache-Control","no-store");
     res.json({name:ROLE,memberMonthly:500,standaloneMonthly:2000,available});
@@ -414,6 +424,7 @@ export function registerTargetRaffleClub({app, stripe, requireCustomer, requireA
     }catch(e){res.status(503).json({error:"Cannot verify raffle status."});}
   });
   app.post("/api/account/raffle-club/checkout",requireCustomer,async(req,res)=>{
+    if(salesClosed)return res.status(410).json({error:"New purchases are available in the Raffle Shop."});
     try{
       const account=req.customerAccount;
       if(!account?.id||account.id==="demo"||req.customerAdminPreview)
@@ -486,6 +497,7 @@ export function registerTargetRaffleClub({app, stripe, requireCustomer, requireA
     }catch(e){res.status(503).json({error:"Owner queue unavailable."});}
   });
   app.post("/api/admin/raffle-club/items",requireAdmin,async(req,res)=>{
+    if(salesClosed)return res.status(410).json({error:"Manage new products in the Raffle Shop."});
     try{
       const item=await postItem({sku:req.body?.sku,name:req.body?.name,priceCents:req.body?.priceCents,
         stock:req.body?.stock,maxQty:req.body?.maxQty||20,createdBy:"admin"});
@@ -497,7 +509,7 @@ export function registerTargetRaffleClub({app, stripe, requireCustomer, requireA
     catch(e){res.status(400).json({error:e.message});}
   });
   const itemPayments=registerTargetRaffleItemPayments({
-    app,stripe,requireCustomer,requireAdmin,dataDir,baseUrl,
+    app,stripe,requireCustomer,requireAdmin,dataDir,baseUrl,salesClosed,
     getItems:items,getSubscription:active,getAccounts,closeItem:cancelDraw,
     commitPaidOrder:async order=>{
       const accounts=await getAccounts();

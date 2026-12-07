@@ -40,7 +40,7 @@ function summary(order) {
     })),paymentConfirmed:paid};
 }
 export function registerTargetRaffleItemPayments({
-  app,stripe,requireCustomer,requireAdmin,dataDir,baseUrl,
+  app,stripe,requireCustomer,requireAdmin,dataDir,baseUrl,salesClosed=false,
   getItems,commitPaidOrder,applyOrderRefund,closeItem,getSubscription,getAccounts
 }){
   const cartsPath=path.join(dataDir,"target-raffle-carts.json");
@@ -339,6 +339,7 @@ export function registerTargetRaffleItemPayments({
     }catch(error){res.status(503).json({error:"Raffle cart could not be loaded."});}
   });
   app.post("/api/account/raffle-club/items/checkout",requireCustomer,async(req,res)=>{
+    if(salesClosed)return res.status(410).json({error:"New purchases are available in the Raffle Shop."});
     if(req.body?.acknowledgeRefundPolicy!==true)
       return res.status(400).json({error:"Please acknowledge the cancellation and refund notice."});
     try{

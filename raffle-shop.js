@@ -1,0 +1,285 @@
+import { randomUUID } from "node:crypto";
+import {
+  createShopStore, shopCatalog, shopId, snowflake, saveShopSetting, importShopAllocation,
+  reserveShopOrder, applyShopSession, publicShopOrder, ShopError, purchaseType
+} from "./raffle-shop-store.js";
+import { createShopDiscord } from "./raffle-shop-discord.js";
+import { createShopMailbox } from "./raffle-shop-imap.js";
+
+const sessionEvents = new Set(["checkout.session.completed", "checkout.session.expired"]);
+const hasAccess = account => account?.id && account.id !== "demo" && !account.disabled;
+
+export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin, dataDir, baseUrl, getAccounts,
+  runTimers = true }) {
+  const store = createShopStore(dataDir);
+  const mailbox = createShopMailbox(store);
+  const work = new Map();
+  const findAccount = async userId => {
+    const accounts = (await getAccounts()).filter(a => hasAccess(a) && a.discordLinkedAt && String(a.discordUserId) === String(userId));
+    return accounts.length === 1 ? accounts[0] : null;
+  };
+  async function verifiedAccount(req) {
+    const account = req.customerAccount;
+    if (!hasAccess(account) || req.customerAdminPreview || !account.discordLinkedAt || !snowflake(account.discordUserId) ||
+        String((await findAccount(account.discordUserId))?.id) !== String(account.id)) {
+      throw new ShopError("Link your Discord account to an active website account to continue.", 403);
+    }
+    return account;
+  }
+  async function getOrders(accountId) {
+    return (await store.read()).orders.filter(order => order.accountId === String(accountId))
+      .reverse().map(publicShopOrder);
+  }
+  function cartQuote(state, accountId) {
+    const catalog = shopCatalog(state);
+    const selected = state.carts?.[String(accountId)] || [];
+    const lines = selected.map(line => {
+      const product = catalog.products.find(row => row.id === line.productId);
+      const name = product?.name || state.products.find(row => row.id === line.productId)?.name || "Unavailable product";
+      return { ...line, name, unitCents: product?.unitCents ?? null, available: product?.available ?? 0 };
+    });
+    return { lines, totalCents: lines.reduce((total, line) => total + line.quantity * (line.unitCents ?? 0), 0) };
+  }
+  async function updateCart(accountId, productId, quantity) {
+    if (!shopId(productId) || !Number.isSafeInteger(quantity) || quantity < 0 || quantity > 100) {
+      throw new ShopError("Choose a valid product and quantity.");
+    }
+    return store.change(state => {
+      const selected = (state.carts?.[String(accountId)] || []).filter(line => line.productId !== productId);
+      if (quantity) {
+        const product = shopCatalog(state).products.find(row => row.id === productId);
+        if (!product || product.available < quantity) throw new ShopError("This quantity is no longer available.", 409);
+        if (selected.length >= 20) throw new ShopError("Your cart can hold up to 20 products.");
+        selected.push({ productId, quantity });
+      }
+      state.carts = { ...state.carts, [String(accountId)]: selected };
+      return cartQuote(state, accountId);
+    });
+  }
+  const discord = createShopDiscord({ store, baseUrl, findAccount, updateCart, getOrders,
+    getCart: async accountId => cartQuote(await store.read(), accountId) });
+
+  function serializeOrder(id, job) {
+    const prior = work.get(id) || Promise.resolve();
+    const promise = prior.catch(() => {}).then(job).finally(() => {
+      if (work.get(id) === promise) work.delete(id);
+    });
+    work.set(id, promise);
+    return promise;
+  }
+  function syncSession(session) {
+    return store.change(state => {
+      const order = applyShopSession(state, session);
+      if (order?.status === "paid" && state.carts) {
+        const current = state.carts[order.accountId] || [];
+        const quantities = new Map(order.lines.map(line => [line.productId, line.quantity]));
+        if (!order.cartSettledAt) {
+          state.carts[order.accountId] = current.map(line => ({
+            ...line, quantity: line.quantity - (quantities.get(line.productId) || 0)
+          })).filter(line => line.quantity > 0);
+          order.cartSettledAt = Date.now();
+        }
+      }
+      return order;
+    });
+  }
+  async function onStripeEvent(event) {
+    const session = event.data?.object;
+    if (!sessionEvents.has(event.type) || session?.metadata?.purchase_type !== purchaseType) return false;
+    const order = await syncSession(session);
+    if (order.status === "paid") void deliver(order);
+    return true;
+  }
+  async function deliver(order) {
+    try { await discord.fulfill(order); }
+    catch (error) { console.error("Raffle Shop private delivery failed:", error.name); }
+  }
+  async function checkout(order) {
+    return serializeOrder(order.id, async () => {
+      const existing = (await store.read()).orders.find(row => row.id === order.id);
+      if (existing.status !== "creating") return existing;
+      if (existing.stripeExpiresAt - Math.floor(Date.now() / 1000) < 31 * 60) {
+        throw new ShopError("This checkout is being reconciled. Check My orders shortly.", 409);
+      }
+      const shop = baseUrl + "/target-raffle-club.html";
+      const session = await stripe.checkout.sessions.create({
+        mode: "payment", payment_method_types: ["card"], client_reference_id: order.accountId,
+        customer_email: order.email, expires_at: order.stripeExpiresAt,
+        shipping_address_collection: { allowed_countries: ["US"] },
+        line_items: order.lines.map(line => ({ quantity: line.quantity, price_data: {
+          currency: "usd", unit_amount: line.unitCents, product_data: { name: line.name }
+        } })),
+        success_url: shop + "?order=" + order.id + "#orders", cancel_url: shop + "?order=" + order.id + "#orders",
+        metadata: { purchase_type: purchaseType, shop_order_id: order.id },
+        ...(order.totalCents > 0 ? { payment_intent_data: { metadata: {
+          purchase_type: purchaseType, shop_order_id: order.id
+        } } } : {})
+      }, { idempotencyKey: "raffle-shop-" + order.id, timeout: 15000, maxNetworkRetries: 1 });
+      return syncSession(session);
+    });
+  }
+  async function reconcile(id, cancel = false) {
+    return serializeOrder(id, async () => {
+      const order = (await store.read()).orders.find(row => row.id === id);
+      if (!["creating", "reserved"].includes(order.status)) return order;
+      if (order.sessionId) {
+        let session = await stripe.checkout.sessions.retrieve(order.sessionId);
+        if (cancel && session.status === "open") {
+          try { session = await stripe.checkout.sessions.expire(order.sessionId); }
+          catch { session = await stripe.checkout.sessions.retrieve(order.sessionId); }
+        }
+        return syncSession(session);
+      }
+      if (Date.now() < (order.stripeExpiresAt + 60) * 1000) return order;
+      // A network error can hide a successful create. Match the immutable order ID
+      // against Stripe before reusing inventory from an unconfirmed reservation.
+      const created = { gte: Math.floor(order.createdAt / 1000) - 60, lte: order.stripeExpiresAt };
+      for await (const session of stripe.checkout.sessions.list({ created, limit: 100 })) {
+        if (session.metadata?.shop_order_id === order.id) return syncSession(session);
+      }
+      return store.change(state => {
+        const latest = state.orders.find(row => row.id === id);
+        if (latest.status !== "creating" || latest.sessionId) return latest;
+        latest.status = "expired";
+        for (const unit of state.allocations.filter(row => row.orderId === id)) {
+          unit.status = Date.parse(unit.expiresAt) > Date.now() ? "available" : "expired";
+          delete unit.orderId;
+        }
+        return latest;
+      });
+    });
+  }
+
+  let sweeping = false;
+  async function sweep() {
+    if (sweeping) return;
+    sweeping = true;
+    try {
+      const now = Date.now();
+      await store.change(state => {
+        const expired = state.allocations.filter(row => row.status === "available" && Date.parse(row.expiresAt) <= now);
+        for (const row of expired) row.status = "expired";
+        if (expired.length) return true;
+      });
+      const { orders } = await store.read();
+      for (const order of orders) {
+        try {
+          if (order.status === "paid" && !order.discordDeliveredAt) await deliver(order);
+          if (["creating", "reserved"].includes(order.status) && order.stripeExpiresAt * 1000 <= now) {
+            const settled = await reconcile(order.id, true);
+            if (settled.status === "paid") await deliver(settled);
+          }
+        } catch (error) {
+          console.error("Raffle Shop reconciliation failed:", error.name);
+        }
+      }
+    } finally {
+      sweeping = false;
+    }
+  }
+
+  const route = handler => async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      if (!["GET", "HEAD"].includes(req.method) && req.get("sec-fetch-site") === "cross-site") {
+        throw new ShopError("Cross-site requests are forbidden.", 403);
+      }
+      res.json(await handler(req));
+    } catch (error) {
+      if (error instanceof ShopError) return res.status(error.status).json({ error: error.message });
+      console.error("Raffle Shop request failed:", error.name);
+      res.status(502).json({ error: "The Raffle Shop could not complete the request. Try again shortly." });
+    }
+  };
+  const customer = "/api/account/raffle-shop";
+  const admin = "/api/admin/raffle-shop";
+  app.get("/api/raffle-shop/catalog", route(async () => {
+    const status = discord.status();
+    return { ...shopCatalog(await store.read()), discordUrl: status.ready
+      ? "https://discord.com/channels/" + status.guildId + "/" + status.channelId : null };
+  }));
+  app.get(customer, requireCustomer, route(async req => {
+    const account = await verifiedAccount(req);
+    return { cart: cartQuote(await store.read(), account.id), orders: await getOrders(account.id) };
+  }));
+  app.put(customer + "/cart", requireCustomer, route(async req => {
+    const account = await verifiedAccount(req);
+    return updateCart(account.id, req.body?.productId, req.body?.quantity);
+  }));
+  app.post(customer + "/checkout", requireCustomer, route(async req => {
+    const account = await verifiedAccount(req);
+    const requestId = req.body?.requestId;
+    const order = await store.change(state => {
+      const previous = state.orders.find(row => row.accountId === String(account.id) && row.requestId === requestId);
+      if (previous) return previous;
+      const cart = cartQuote(state, account.id);
+      if (req.body?.totalCents !== cart.totalCents || cart.lines.some(line => line.available < line.quantity)) {
+        throw new ShopError("Inventory or pricing changed. Review your cart again.", 409);
+      }
+      return reserveShopOrder(state, account, cart.lines, requestId);
+    });
+    return publicShopOrder(await checkout(order));
+  }));
+  app.post(customer + "/orders/:id/reconcile", requireCustomer, route(async req => {
+    const account = await verifiedAccount(req);
+    const order = (await store.read()).orders.find(row => row.id === req.params.id && row.accountId === String(account.id));
+    if (!order) throw new ShopError("Order not found.", 404);
+    const settled = req.body?.retry === true && order.status === "creating"
+      ? await checkout(order) : await reconcile(order.id, req.body?.cancel === true);
+    if (settled.status === "paid") await deliver(settled);
+    return publicShopOrder(settled);
+  }));
+
+  app.get(admin, requireAdmin, route(async () => {
+    const state = await store.read();
+    return { categories: state.categories, products: state.products, discounts: state.discounts,
+      allocations: state.allocations.map(row => row.status === "available" && Date.parse(row.expiresAt) <= Date.now()
+        ? { ...row, status: "expired" } : row),
+      orders: state.orders.slice(-100).reverse().map(row => ({ ...publicShopOrder(row), checkoutUrl: null,
+        discordDeliveredAt: row.discordDeliveredAt, stripeSessionId: row.sessionId })),
+      mailbox: mailbox.status(), discord: discord.status() };
+  }));
+  app.post(admin + "/catalog/:table", requireAdmin, route(req =>
+    store.change(state => saveShopSetting(state, req.params.table, req.body || {}))));
+  app.put(admin + "/catalog/:table/:id", requireAdmin, route(req => store.change(state => {
+    const { table, id } = req.params;
+    if (!["categories", "products", "discounts"].includes(table) || !state[table].some(row => row.id === id)) {
+      throw new ShopError("Catalog setting not found.", 404);
+    }
+    return saveShopSetting(state, table, req.body || {}, id);
+  })));
+  app.delete(admin + "/catalog/:table/:id", requireAdmin, route(req => store.change(state => {
+    const { table, id } = req.params;
+    if (!["categories", "products", "discounts"].includes(table)) throw new ShopError("Invalid catalog setting.");
+    if (table === "categories" && state.products.some(row => row.categoryId === id) ||
+        table === "products" && state.allocations.some(row => row.productId === id) ||
+        state.discounts.some(row => row.targetId === id)) {
+      throw new ShopError("Deactivate this setting while it has associated records.", 409);
+    }
+    state[table] = state[table].filter(row => row.id !== id);
+    return { ok: true };
+  })));
+  app.post(admin + "/inventory", requireAdmin, route(req => store.change(state =>
+    importShopAllocation(state, { source: "manual", sourceId: randomUUID(), sku: req.body?.sku,
+      quantity: req.body?.quantity, receivedAt: req.body?.receivedAt ? Date.parse(req.body.receivedAt) : Date.now() }))));
+  app.patch(admin + "/inventory/:id", requireAdmin, route(req => store.change(state => {
+    const item = state.allocations.find(row => row.id === req.params.id);
+    if (!item) throw new ShopError("Inventory allocation not found.", 404);
+    if (["reserved", "sold"].includes(item.status)) throw new ShopError("Reserved and sold stock cannot be changed.", 409);
+    if (req.body?.status === "removed") item.status = "removed";
+    else if (req.body?.status === "available" && Date.parse(item.expiresAt) > Date.now()) item.status = "available";
+    else throw new ShopError("Expired stock cannot be returned to sale.", 409);
+    return item;
+  })));
+  app.post(admin + "/imap/sync", requireAdmin, route(() => mailbox.sync()));
+  if (runTimers) {
+    const runSweep = () => void sweep().catch(error => console.error("Raffle Shop sweep failed:", error.name));
+    const runSync = () => void mailbox.sync().catch(error => console.error("Raffle Shop IMAP:", error.message));
+    setInterval(runSweep, 60000).unref();
+    if (mailbox.status().configured) {
+      setTimeout(runSync, 5000).unref();
+      setInterval(runSync, 120000).unref();
+    }
+  }
+  return { onStripeEvent, discord, sweep };
+}
