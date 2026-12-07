@@ -1,211 +1,188 @@
-(function () {
-"use strict";
-const $=id=>document.getElementById(id);
-const status=$("club-status"),note=$("club-note"),join=$("club-join"),
-  manage=$("club-manage"),signIn=$("club-signin"),
-  panel=$("club-queue-panel"),queue=$("club-queue"),
-  checkout=$("club-checkout"),cartList=$("club-cart"),cartTotal=$("club-cart-total"),
-  ack=$("club-refund-ack"),pay=$("club-pay"),paymentMessage=$("club-payment-message"),
-  ordersPanel=$("club-orders-panel"),ordersList=$("club-orders");
-const params=new URLSearchParams(location.search);
-const cash=c=>"$"+(Number(c||0)/100).toFixed(2);
-let cartFingerprint="", cartLines=[];
-function node(tag,text,className){
-  const el=document.createElement(tag);
-  if(text!==undefined)el.textContent=String(text);
-  if(className)el.className=className;
-  return el;
+import { byId as $, money, easternDate, node, action, link, request } from "./raffle-shop-client.js";
+
+const api = "/api/account/raffle-shop";
+const oldApi = "/api/account/raffle-club";
+const params = new URLSearchParams(location.search);
+let catalog = { products: [], categories: [], discounts: [] };
+let customer;
+let sending = false;
+let checkoutRequestId;
+
+const notify = message => { $("message").textContent = message; };
+async function run(task) {
+  if (sending) return;
+  sending = true;
+  $("checkout").disabled = true;
+  notify("");
+  try { await task(); }
+  catch (error) { notify(error.message); }
+  finally { sending = false; renderCart(); }
 }
-function clear(el){el.replaceChildren();}
-async function request(url,options={}){
-  const res=await fetch(url,{credentials:"same-origin",cache:"no-store",...options});
-  const data=await res.json().catch(()=>({}));
-  if(!res.ok){
-    const error=Error(data.error||"Please try again.");
-    error.status=res.status;throw error;
-  }
-  return data;
-}
-const send=(url,body={})=>request(url,{method:"POST",
-  headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
-function message(text){status.textContent=String(text);}
-function updatePayButton(){
-  pay.disabled=!cartLines.length||!ack.checked;
-  pay.textContent=cartLines.length?"Pay "+cash(cartLines.reduce((n,x)=>n+x.subtotalCents,0))+" on Website":
-    "Select SKUs in Discord first";
-}
-async function refreshCart(){
-  const data=await request("/api/account/raffle-club/cart");
-  cartLines=Array.isArray(data.lines)?data.lines:[];
-  const next=JSON.stringify(cartLines.map(x=>[x.itemId,x.qty,x.priceCents]));
-  if(next!==cartFingerprint){ack.checked=false;cartFingerprint=next;}
-  clear(cartList);
-  if(!cartLines.length){
-    cartList.append(node("p","Your cart is empty. Select one or more SKUs using the buttons in #target-raffle-club, then return here to pay."));
-  }else{
-    const list=node("div",undefined,"cart-lines");
-    for(const line of cartLines){
-      const row=node("div",undefined,"cart-line");
-      row.append(node("strong",(line.sku?line.sku+" · ":"")+line.name));
-      row.append(node("small","Option to buy 1 or 2 qty per raffle"));
-      row.append(node("span",cash(line.priceCents)+" × "+line.qty+" = "+cash(line.subtotalCents)));
-      list.append(row);
+
+function renderProducts() {
+  const search = $("search").value.trim().toLowerCase();
+  const category = $("category").value;
+  const products = catalog.products.filter(product => (!category || product.categoryId === category) &&
+    (!search || (product.name + " " + product.sku).toLowerCase().includes(search)));
+  $("sale").hidden = !catalog.discounts.length;
+  $("sale").textContent = catalog.discounts.map(sale => sale.name + (sale.endsAt ? " · ends " + easternDate(sale.endsAt) : "")).join(" · ");
+  $("products").replaceChildren(...products.map(product => {
+    const card = node("article", undefined, "queue-item shop-card");
+    if (product.imageUrl) {
+      const image = node("img");
+      image.alt = "";
+      image.loading = "lazy";
+      image.src = product.imageUrl;
+      card.append(image);
     }
-    cartList.append(list);
-  }
-  cartTotal.textContent="Selected item total: "+cash(data.totalCents);
-  updatePayButton();
+    card.append(node("h3", product.name));
+    const facts = node("dl");
+    const price = node("dd", money(product.unitCents) + " each");
+    if (product.regularUnitCents !== product.unitCents) price.append(" ", node("s", money(product.regularUnitCents)));
+    facts.append(node("div"), node("div"), node("div"), node("div"), node("div"));
+    const values = [
+      ["Price", price], ["Available", node("dd", String(product.available))],
+      ["Retailer", node("dd", product.retailer)], ["Raffle expires", node("dd", easternDate(product.expiresAt))],
+      ["Shipping", node("dd", product.shipping)]
+    ];
+    values.forEach(([title, value], index) => facts.children[index].append(node("dt", title), value));
+    card.append(facts);
+    if (customer) {
+      const actions = node("div", undefined, "shop-actions");
+      const label = node("label", "Quantity");
+      const quantity = node("input");
+      quantity.type = "number";
+      quantity.min = 1;
+      quantity.max = Math.min(100, product.available);
+      quantity.value = customer.cart.lines.find(line => line.productId === product.id)?.quantity || 1;
+      label.append(quantity);
+      actions.append(label, action("Set cart quantity", () => run(async () => {
+        if (!quantity.reportValidity() || !quantity.value) return;
+        customer.cart = await request(api + "/cart", "PUT", { productId: product.id, quantity: quantity.valueAsNumber });
+        checkoutRequestId = undefined;
+        notify("Cart updated.");
+      })));
+      card.append(actions);
+    }
+    return card;
+  }));
+  if (!products.length) $("products").append(node("p", "No products available."));
 }
-async function renderQueue(){
-  const data=await request("/api/account/raffle-club/queue");
-  clear(queue);
-  const items=Array.isArray(data.items)?data.items:[];
-  if(!items.length){
-    queue.append(node("p","No paid item queues are available yet. The owner will post SKU prices in Discord."));
-    return;
+
+function renderCart() {
+  const cart = customer?.cart;
+  $("cart-items").replaceChildren();
+  if (!cart?.lines.length) $("cart-items").append(node("p", customer ? "Your cart is empty." : "Sign in with a linked Discord account to open your cart."));
+  for (const line of cart?.lines || []) {
+    const entry = node("div", undefined, "queue-item shop-actions");
+    entry.append(node("span", line.quantity + "× " + line.name + " · " +
+      (line.quantity > line.available ? "Quantity unavailable" : money(line.quantity * line.unitCents))),
+    action("Remove", () => run(async () => {
+      customer.cart = await request(api + "/cart", "PUT", { productId: line.productId, quantity: 0 });
+      checkoutRequestId = undefined;
+      renderProducts();
+    })));
+    $("cart-items").append(entry);
   }
-  for(const item of items){
-    const card=node("article",undefined,"queue-item");
-    card.append(node("h3",item.name));
-    card.append(node("p",item.description||"Option to buy 1 or 2 qty per raffle","meta"));
-    card.append(node("p",cash(item.priceCents)+" each · "+(item.active?"Open":"Closed")+
-      " · "+(item.queue||[]).length+" paid orders","meta"));
-    const entries=Array.isArray(item.queue)?item.queue:[];
-    if(!entries.length)card.append(node("p","No paid requests have entered this queue."));
-    else{
-      const list=node("ol");
-      for(const entry of entries){
-        const itemRow=node("li",(entry.name||"Member")+" — "+entry.qty+" paid unit(s)"+(entry.mine?" · YOUR PAID ORDER":""));
-        if(entry.mine)itemRow.className="mine";
-        list.append(itemRow);
-      }
-      card.append(list);
+  const open = customer?.orders.some(order => ["creating", "reserved"].includes(order.status));
+  $("cart-total").textContent = cart?.lines.length ? "Total " + money(cart.totalCents) : "";
+  $("checkout").disabled = sending || !cart?.lines.length || !!open || cart.lines.some(line => line.quantity > line.available);
+}
+
+function renderOrders() {
+  $("order-items").replaceChildren(...(customer?.orders || []).map(order => {
+    const card = node("article", undefined, "queue-item" + (params.get("order") === order.id ? " shop-progress" : ""));
+    card.append(node("h3", order.id.slice(0, 8) + " · " + money(order.totalCents)),
+      node("p", order.status + " · " + easternDate(order.createdAt)),
+      node("p", order.lines.map(line => line.quantity + "× " + line.name).join(" · ")));
+    if (["creating", "reserved"].includes(order.status)) {
+      const tools = node("div", undefined, "shop-actions");
+      if (order.checkoutUrl) tools.append(link("Resume Stripe checkout", order.checkoutUrl));
+      else if (order.status === "creating") tools.append(action("Retry Stripe checkout", () => run(async () => {
+        const result = await request(api + "/orders/" + order.id + "/reconcile", "POST", { retry: true });
+        if (result.checkoutUrl) location.assign(result.checkoutUrl);
+        else await load();
+      })));
+      tools.append(action("Check payment", () => settle(order.id, false)));
+      if (order.status === "reserved") tools.append(action("Cancel checkout", () => settle(order.id, true)));
+      card.append(tools);
     }
-    queue.append(card);
+    return card;
+  }));
+  if (!$("order-items").children.length) $("order-items").append(node("p", "No shop orders to display."));
+}
+
+async function load() {
+  const currentCategory = $("category").value;
+  const [products, account] = await Promise.all([
+    request("/api/raffle-shop/catalog"),
+    request(api).catch(error => {
+      if (error.status === 401 || error.status === 403) return null;
+      throw error;
+    })
+  ]);
+  catalog = products;
+  if (catalog.discordUrl) $("discord").href = catalog.discordUrl;
+  customer = account;
+  $("access").hidden = Boolean(customer);
+  $("category").replaceChildren(new Option("All categories", ""), ...catalog.categories.map(row => new Option(row.name, row.id)));
+  $("category").value = catalog.categories.some(row => row.id === currentCategory) ? currentCategory : "";
+  renderProducts();
+  renderCart();
+  renderOrders();
+}
+
+function settle(id, cancel) {
+  return run(async () => {
+    await request(api + "/orders/" + id + "/reconcile", "POST", { cancel });
+    checkoutRequestId = undefined;
+    await load();
+  });
+}
+
+async function checkout() {
+  checkoutRequestId ||= crypto.randomUUID();
+  try {
+    const order = await request(api + "/checkout", "POST", {
+      requestId: checkoutRequestId, totalCents: customer.cart.totalCents
+    });
+    if (order.checkoutUrl) location.assign(order.checkoutUrl);
+    else await load();
+  } catch (error) {
+    if (error.status === 409) checkoutRequestId = undefined;
+    await load();
+    throw error;
   }
 }
-async function renderOrders(){
-  const data=await request("/api/account/raffle-club/orders");
-  const orders=Array.isArray(data.orders)?data.orders:[];
-  clear(ordersList);
-  if(!orders.length){ordersList.append(node("p","No product payments have been made yet."));return;}
-  for(const order of orders){
-    const card=node("article",undefined,"queue-item");
-    card.append(node("h3","Payment "+String(order.id).slice(0,8)+" · "+cash(order.totalCents)));
-    const status=String(order.status||"pending").replaceAll("_"," ");
-    const time=order.paidAt||order.createdAt;
-    card.append(node("p",status.toUpperCase()+" · "+(time?new Date(time).toLocaleString():"")+" · Refunded "+cash(order.refundedCents),"meta"));
-    const rows=node("ul");
-    for(const line of order.lines||[]){
-      const li=node("li",(line.sku?line.sku+" · ":"")+line.name+" · "+line.qty+" × "+cash(line.priceCents)+
-        (line.refundedCents?" · Refunded "+cash(line.refundedCents):""));
-      rows.append(li);
-    }
-    card.append(rows);
-    ordersList.append(card);
+$("checkout").addEventListener("click", () => run(checkout));
+$("refresh").addEventListener("click", () => run(load));
+$("search").addEventListener("input", renderProducts);
+$("category").addEventListener("change", renderProducts);
+$("legacy-billing").addEventListener("click", () => run(async () => {
+  const billing = await request(oldApi + "/manage", "POST");
+  location.assign(billing.url);
+}));
+
+async function legacy() {
+  const id = params.get("session_id");
+  if (id && (params.get("raffle") === "success" || params.get("items") === "success")) {
+    const endpoint = params.get("raffle") === "success" ? "/claim" : "/items/claim";
+    await request(oldApi + endpoint, "POST", { sessionId: id }).catch(error => notify(error.message));
   }
+  const [status, records] = await Promise.all([request(oldApi + "/status"), request(oldApi + "/orders")]);
+  const orders = Array.isArray(records) ? records : records.orders || [];
+  $("legacy").hidden = !status.active && !orders.length;
+  $("legacy-billing").hidden = !status.active;
+  $("legacy-orders").textContent = orders.map(order =>
+    order.id.slice(0, 8) + " · " + money(order.totalCents) + " · " + order.status).join(" | ");
 }
-async function reload(){
-  join.disabled=true;
-  try{
-    const [offer,session]=await Promise.all([
-      request("/api/public/raffle-club/offer"),
-      request("/api/account/raffle-club/status").catch(e=>{if(e.status===401)return null;throw e;})
-    ]);
-    if(!session){
-      message("Sign in or create a website account to join.");
-      note.textContent="Active ACO members qualify for $5/month; standalone subscribers pay $20/month.";
-      signIn.hidden=false;manage.hidden=true;join.hidden=true;
-      panel.hidden=true;checkout.hidden=true;ordersPanel.hidden=true;
-      return;
-    }
-    ordersPanel.hidden=false;
-    void renderOrders().catch(e=>{clear(ordersList);ordersList.append(node("p",e.message));});
-    signIn.hidden=true;
-    if(session.active){
-      message("Target Raffle Club is active"+(session.plan==="member"?" — $5/month add-on.":" — $20/month standalone."));
-      note.textContent=session.discordLinked?
-        "Your Discord is linked. Choose SKU quantities there, then pay for all selections below.":
-        "Link your Discord account in My Profile before selecting SKUs in the private channel.";
-      join.hidden=true;manage.hidden=false;checkout.hidden=false;panel.hidden=false;
-      await Promise.all([refreshCart(),renderQueue()]);
-      return;
-    }
-    checkout.hidden=true;panel.hidden=true;manage.hidden=true;join.hidden=false;
-    const price=session.memberEligible?5:20;
-    message("Your Target Raffle Club membership is $"+price+"/month.");
-    note.textContent=session.memberEligible?"Your ACO profile membership remains unchanged; raffle items are billed separately.":
-      "The standalone plan does not include ACO profiles. Raffle item purchases are separate from the monthly fee.";
-    if(!offer.available){
-      join.textContent="Club checkout not yet available";join.disabled=true;
-      note.textContent+=" Subscription billing is being configured.";
-    }else{
-      join.textContent="Join for $"+price+"/month";join.disabled=false;
-    }
-  }catch(e){
-    message("Unable to verify membership right now.");
-    note.textContent=e.message||"Please try again.";
-    join.disabled=true;manage.hidden=true;checkout.hidden=true;panel.hidden=true;
+
+run(async () => {
+  await load();
+  const returned = customer?.orders.find(order => order.id === params.get("order") && order.status === "reserved");
+  if (returned) {
+    await request(api + "/orders/" + returned.id + "/reconcile", "POST");
+    await load();
   }
-}
-join.addEventListener("click",async()=>{
-  join.disabled=true;join.textContent="Preparing checkout…";
-  try{
-    const data=await send("/api/account/raffle-club/checkout");
-    if(!/^https:\/\/checkout\.stripe\.com\//.test(data.url||""))throw Error("Invalid secure Stripe Checkout URL.");
-    location.assign(data.url);
-  }catch(e){message(e.message);await reload();}
+  await legacy().catch(() => {});
 });
-manage.addEventListener("click",async()=>{
-  manage.disabled=true;
-  try{
-    const data=await send("/api/account/raffle-club/manage");
-    if(!/^https:\/\/billing\.stripe\.com\//.test(data.url||""))throw Error("Invalid Stripe billing portal URL.");
-    location.assign(data.url);
-  }catch(e){message(e.message);manage.disabled=false;}
-});
-ack.addEventListener("change",updatePayButton);
-pay.addEventListener("click",async()=>{
-  if(!cartLines.length||!ack.checked)return;
-  pay.disabled=true;paymentMessage.textContent="Preparing your selected SKUs for secure payment…";
-  try{
-    const result=await send("/api/account/raffle-club/items/checkout",{acknowledgeRefundPolicy:true});
-    if(!/^https:\/\/checkout\.stripe\.com\//.test(result.url||""))throw Error("Invalid secure payment URL.");
-    location.assign(result.url);
-  }catch(e){
-    paymentMessage.textContent=e.message;
-    await refreshCart().catch(()=>{});updatePayButton();
-  }
-});
-$("club-refresh").addEventListener("click",()=>void renderQueue().catch(e=>message(e.message)));
-$("club-cart-refresh").addEventListener("click",()=>void refreshCart().catch(e=>paymentMessage.textContent=e.message));
-$("club-orders-refresh").addEventListener("click",()=>void renderOrders().catch(e=>message(e.message)));
-async function start(){
-  if(params.get("raffle")==="success"&&params.has("session_id")){
-    try{
-      const result=await send("/api/account/raffle-club/claim",{sessionId:params.get("session_id")});
-      message(result.active?"Club subscription confirmed.":"Subscription payment is still being verified.");
-    }catch{message("Club subscription is being confirmed. Refresh the page shortly.");}
-    history.replaceState(null,"",location.pathname+location.hash);
-  }else if(params.get("items")==="success"&&params.has("session_id")){
-    try{
-      const result=await send("/api/account/raffle-club/items/claim",{sessionId:params.get("session_id")});
-      paymentMessage.textContent=result.order?.paymentConfirmed?
-        "Product payment confirmed. Your paid queue positions are recorded.":
-        "Product payment is still being verified. Please refresh your order history.";
-    }catch(e){paymentMessage.textContent="Payment verification in progress. "+e.message;}
-    history.replaceState(null,"",location.pathname+"#club-orders-panel");
-  }else if(params.get("items")==="cancelled"){
-    paymentMessage.textContent="Checkout canceled. Your unpaid SKU selections remain in your cart.";
-    history.replaceState(null,"",location.pathname+"#club-checkout");
-  }
-  await reload();
-}
-void start();
-setInterval(()=>{
-  if(document.visibilityState!=="visible")return;
-  if(!panel.hidden)void renderQueue().catch(()=>{});
-  if(!checkout.hidden)void refreshCart().catch(()=>{});
-  if(!ordersPanel.hidden)void renderOrders().catch(()=>{});
-},20000);
-})();

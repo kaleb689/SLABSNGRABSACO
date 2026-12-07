@@ -1085,7 +1085,7 @@ export function managedPanelButtonsChanged(key,existing={},desired={}){
     .map(button=>({custom_id:button.custom_id,label:button.label,disabled:!!button.disabled})));
   return buttons(existing)!==buttons(desired);
 }
-export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAccounts, getAllowance, getPaidSkuAllowance, getOgStatus, dataDir, aiKey, geminiKey, onSuccessMessage, onRestoreLapsedProfiles, onRtpLapsedProfiles, onExtendLapsedProfile, onCreateRentalExtensionCheckout, onCreateRentalBatchExtensionCheckout, onRetailerSkuUpdate, onRetailerRoleSync, onGlobalDropNotification, onSkuSelectionAudit, onAppMessageChannelReady, onAppSupportReply, raffleClub }) {
+export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAccounts, getAllowance, getPaidSkuAllowance, getOgStatus, dataDir, aiKey, geminiKey, onSuccessMessage, onRestoreLapsedProfiles, onRtpLapsedProfiles, onExtendLapsedProfile, onCreateRentalExtensionCheckout, onCreateRentalBatchExtensionCheckout, onRetailerSkuUpdate, onRetailerRoleSync, onGlobalDropNotification, onSkuSelectionAudit, onAppMessageChannelReady, onAppSupportReply, raffleClub, raffleShop }) {
   discordCommunityStatus.configured = Boolean(token);
   discordCommunityStatus.aiConfigured = Boolean(geminiKey || aiKey);
   if(christmasActive())void prepareChristmasLogo().catch(error=>console.error("Christmas website artwork:",error?.message||"unavailable"));
@@ -1488,6 +1488,15 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
       } catch (error) {
         discordCommunityStatus.raffleClubReady = false;
         console.error("Target Raffle Club provisioning:", error?.message || error);
+      }
+    }
+    if (raffleShop) {
+      try {
+        await raffleShop.provision({ api, guildId, appId, ownerId, channels });
+        discordCommunityStatus.raffleShop = raffleShop.status();
+      } catch (error) {
+        discordCommunityStatus.raffleShop = { ready: false };
+        console.error("Raffle Shop provisioning:", error.message);
       }
     }
     // Owner buttons and public announcements belong to the paid-member ACO
@@ -4855,6 +4864,10 @@ Answer general website and Discord questions broadly: navigation, step-by-step s
     const callback = `/interactions/${d.id}/${d.token}/callback`;
     const reply = content => api(callback, "POST", { type: 4, data: { content, flags: 64, allowed_mentions: { parse: [] } } });
     try {
+      if ((d.type === 3 || d.type === 5) && String(d.data?.custom_id || "").startsWith("raffleshop:") && raffleShop) {
+        if (!await raffleShop.handle(d)) await reply("Open the store in the Raffle Shop channel.");
+        return;
+      }
       if ((d.type===3||d.type===5) && String(d.data?.custom_id||"").startsWith("raffle:") && raffleClub) {
         return await raffleClub.handleInteraction(d);
       }

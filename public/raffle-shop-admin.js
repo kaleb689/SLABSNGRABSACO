@@ -1,0 +1,209 @@
+import { byId as $, node, money, easternDate, action, link, request } from "./raffle-shop-client.js";
+
+const api = "/api/admin/raffle-shop";
+let state;
+let busy = false;
+let inventoryPage = 0;
+const notify = message => { $("message").textContent = message; };
+
+async function run(task) {
+  if (busy) return;
+  busy = true;
+  notify("");
+  try { await task(); }
+  catch (error) { notify(error.status === 401 ? "Sign in from Admin Home to manage the shop." : error.message); }
+  finally { busy = false; }
+}
+
+function control(form, label, name, { type = "text", value = "", options, required = true, ...attributes } = {}) {
+  const wrapper = node("label", label);
+  const input = node(options ? "select" : "input");
+  if (options) input.replaceChildren(...options.map(([key, title]) => new Option(title, key)));
+  else input.type = type;
+  input.name = name;
+  input.required = required;
+  input.value = value ?? "";
+  if (type === "checkbox") input.checked = Boolean(value);
+  for (const [key, setting] of Object.entries(attributes)) input.setAttribute(key, setting);
+  wrapper.append(input);
+  form.append(wrapper);
+  return input;
+}
+
+function submit(form, label, handler) {
+  const button = node("button", label);
+  button.type = "submit";
+  form.append(button);
+  form.onsubmit = event => {
+    event.preventDefault();
+    void run(() => handler(new FormData(form)));
+  };
+}
+
+function catalogOptions(table) {
+  return state[table].map(row => [row.id, row.name + (row.active ? "" : " (inactive)")]);
+}
+function timeInput(value) {
+  if (value == null) return "";
+  const date = new Date(value);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+function catalogForm(form, table, item = {}) {
+  form.replaceChildren();
+  const editing = Boolean(item.id);
+  form.className = "shop-form";
+  control(form, "Name", "name", { value: item.name, maxlength: table === "products" ? 160 : 80 });
+  control(form, "Active", "active", { type: "checkbox", value: item.active ?? true, required: false });
+  if (table === "products") {
+    control(form, "Category", "categoryId", { options: catalogOptions("categories"), value: item.categoryId ?? state.categories[0]?.id });
+    control(form, "SKU", "sku", { value: item.sku, maxlength: 64, pattern: "[a-zA-Z0-9_\\-]{1,64}" });
+    control(form, "Price (USD)", "price", { value: item.priceCents == null ? "" : (item.priceCents / 100).toFixed(2),
+      type: "number", min: 0, max: 999999.99, step: ".01" });
+    control(form, "Retailer", "retailer", { value: item.retailer, maxlength: 60 });
+    control(form, "Shipping", "shipping", { value: item.shipping, maxlength: 200 });
+    control(form, "Product image URL", "imageUrl", { value: item.imageUrl, type: "url", required: false });
+  }
+  if (table === "discounts") {
+    const scope = control(form, "Applies to", "scope", { value: item.scope || "store",
+      options: [["store", "Entire shop"], ["category", "Category"], ["product", "Product"]] });
+    const target = control(form, "Category or product", "targetId", { options: [] });
+    const refreshTargets = () => {
+      const options = scope.value === "store" ? [] : catalogOptions(scope.value === "category" ? "categories" : "products");
+      target.replaceChildren(...options.map(([key, title]) => new Option(title, key)));
+      if (options.some(([key]) => key === item.targetId)) target.value = item.targetId;
+      target.parentNode.hidden = scope.value === "store";
+      target.required = scope.value !== "store";
+    };
+    refreshTargets();
+    scope.addEventListener("change", refreshTargets);
+    control(form, "Discount type", "kind", { value: item.kind || "percent", options: [["percent", "Percent"], ["fixed", "USD per item"]] });
+    control(form, "Discount amount", "amount", { value: editing ? ((item.basisPoints ?? item.amountCents) / 100).toFixed(2) : "",
+      type: "number", min: ".01", max: "999999.99", step: ".01" });
+    control(form, "Starts (your local time)", "startsAt", { value: timeInput(item.startsAt), type: "datetime-local", required: false });
+    control(form, "Ends (your local time)", "endsAt", { value: timeInput(item.endsAt), type: "datetime-local", required: false });
+  }
+  submit(form, editing ? "Save changes" : "Add " + ({ categories: "category", products: "product", discounts: "discount" })[table],
+    async fields => {
+      const body = Object.fromEntries(fields);
+      body.active = fields.has("active");
+      if (table === "products") body.priceCents = Math.round(Number(body.price) * 100);
+      if (table === "discounts") {
+        body[body.kind === "percent" ? "basisPoints" : "amountCents"] = Math.round(Number(body.amount) * 100);
+        body.startsAt = body.startsAt ? new Date(body.startsAt).getTime() : null;
+        body.endsAt = body.endsAt ? new Date(body.endsAt).getTime() : null;
+      }
+      await request(api + "/catalog/" + table + (editing ? "/" + item.id : ""), editing ? "PUT" : "POST", body);
+      await load();
+      notify("Saved " + body.name + ".");
+    });
+  if (editing) form.append(action("Delete", () => {
+    if (!window.confirm("Delete " + item.name + "?")) return;
+    void run(async () => {
+      await request(api + "/catalog/" + table + "/" + item.id, "DELETE");
+      await load();
+      notify("Deleted " + item.name + ".");
+    });
+  }));
+}
+
+function renderCatalog(table, formId) {
+  catalogForm($(formId), table);
+  $(table).replaceChildren(...state[table].map(item => {
+    const details = node("details");
+    const detail = table === "products" ? " · " + item.sku + " · " + money(item.priceCents) :
+      table === "discounts" ? " · " + (item.kind === "percent" ? item.basisPoints / 100 + "%" : money(item.amountCents)) : "";
+    details.append(node("summary", item.name + detail + (item.active ? "" : " · inactive")));
+    const form = node("form");
+    catalogForm(form, table, item);
+    details.append(form);
+    return details;
+  }));
+  if (!state[table].length) $(table).append(node("p", "No entries yet."));
+}
+
+function renderInventory() {
+  const productId = $("inventory-product").value;
+  const status = $("inventory-status").value;
+  const all = state.allocations.filter(row => (!productId || row.productId === productId) && (!status || row.status === status)).reverse();
+  const perPage = 20;
+  const pages = Math.max(1, Math.ceil(all.length / perPage));
+  inventoryPage = Math.min(inventoryPage, pages - 1);
+  const products = new Map(state.products.map(p => [p.id, p]));
+  $("inventory").replaceChildren(...all.slice(inventoryPage * perPage, (inventoryPage + 1) * perPage).map(item => {
+    const card = node("article", undefined, "queue-item");
+    const product = products.get(item.productId);
+    card.append(node("strong", (product?.sku || item.productId) + " · " + item.status),
+      node("p", item.source + " · " + item.sourceId + " · Expires " + easternDate(item.expiresAt)));
+    if (item.status === "available" || item.status === "removed" && Date.parse(item.expiresAt) > Date.now()) {
+      card.append(action(item.status === "available" ? "Remove unit" : "Restore unit", () => void run(async () => {
+        await request(api + "/inventory/" + item.id, "PATCH", { status: item.status === "available" ? "removed" : "available" });
+        await load();
+        notify("Inventory updated.");
+      })));
+    }
+    return card;
+  }));
+  const prev = action("Previous", () => { inventoryPage--; renderInventory(); });
+  prev.disabled = inventoryPage === 0;
+  const next = action("Next", () => { inventoryPage++; renderInventory(); });
+  next.disabled = inventoryPage + 1 === pages;
+  $("inventory-pages").replaceChildren(prev, node("p", all.length + " units · Page " + (inventoryPage + 1) + " of " + pages), next);
+}
+
+async function load() {
+  state = await request(api);
+  $("shop-admin").hidden = false;
+  renderCatalog("categories", "category-form");
+  renderCatalog("products", "product-form");
+  renderCatalog("discounts", "discount-form");
+  const inventoryForm = $("inventory-form");
+  inventoryForm.replaceChildren();
+  const skuOptions = state.products.map(row => [row.sku, row.sku + " · " + row.name]);
+  control(inventoryForm, "Product", "sku", { options: skuOptions, value: skuOptions[0]?.[0] });
+  control(inventoryForm, "Units", "quantity", { type: "number", min: 1, max: 1000, step: 1, value: 1 });
+  control(inventoryForm, "Received (your local time)", "receivedAt", { type: "datetime-local", required: false });
+  submit(inventoryForm, "Add inventory", async fields => {
+    const receipt = fields.get("receivedAt");
+    const result = await request(api + "/inventory", "POST", {
+      sku: fields.get("sku"), quantity: Number(fields.get("quantity")), receivedAt: receipt ? new Date(receipt).toISOString() : undefined
+    });
+    await load();
+    notify("Added " + result.added + " units. Expires " + easternDate(result.expiresAt) + ".");
+  });
+  const filter = $("inventory-product");
+  const selected = filter.value;
+  filter.replaceChildren(new Option("All products", ""), ...catalogOptions("products").map(([id, name]) => new Option(name, id)));
+  filter.value = state.products.some(item => item.id === selected) ? selected : "";
+  renderInventory();
+  $("scan").disabled = !state.mailbox.configured;
+  const result = state.mailbox.lastResult;
+  $("imap-status").textContent = !state.mailbox.configured ? "IMAP allocation mailbox is unconfigured." :
+    result ? (result.error || result.added + " added · " + result.rejected + " rejected") + " · " + easternDate(result.scannedAt) :
+    "IMAP allocation mailbox is connected to the shop configuration.";
+  $("discord-status").textContent = state.discord.ready ? "Discord storefront connected." : "Discord storefront awaiting bot provisioning.";
+  $("orders").replaceChildren(...state.orders.map(order => {
+    const card = node("article", undefined, "queue-item");
+    card.append(node("strong", order.id.slice(0, 8) + " · " + order.status + " · " + money(order.totalCents)),
+      node("p", easternDate(order.createdAt) + " · " + order.lines.map(line => line.quantity + "× " + line.name).join(" · ")));
+    if (order.status === "paid") card.append(node("p", order.discordDeliveredAt
+      ? "Private Discord confirmation sent " + easternDate(order.discordDeliveredAt) : "Private Discord confirmation pending"));
+    if (order.stripeSessionId && order.status === "paid") {
+      const mode = order.stripeSessionId.startsWith("cs_test_") ? "test/" : "";
+      card.append(link("Shipping details in Stripe", "https://dashboard.stripe.com/" + mode +
+        "checkout/sessions/" + encodeURIComponent(order.stripeSessionId)));
+    }
+    return card;
+  }));
+  if (!state.orders.length) $("orders").append(node("p", "No shop orders yet."));
+}
+$("refresh").addEventListener("click", () => void run(load));
+$("scan").addEventListener("click", () => void run(async () => {
+  const result = await request(api + "/imap/sync", "POST");
+  await load();
+  notify("Mailbox scan complete. " + result.added + " added · " + result.rejected + " rejected.");
+}));
+for (const id of ["inventory-product", "inventory-status"]) $(id).addEventListener("change", () => {
+  inventoryPage = 0;
+  renderInventory();
+});
+void run(load);

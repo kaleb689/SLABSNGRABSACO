@@ -1,68 +1,46 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Target Raffle Club | SLABSNGRABSACO</title>
-<meta name="description" content="Join Target Raffle Club for priority first-come-first-served requests on featured Target items.">
-<link rel="icon" type="image/png" href="/slabsngrabs-aco-logo-transparent.png">
-<link rel="stylesheet" href="/target-raffle-club.css?v=1">
-<script src="/target-raffle-club-page.js?v=1" defer></script>
-<link rel="stylesheet" href="/christmas-branding.css?v=20261127-2"><script src="/christmas-branding.js?v=20261127-2" defer></script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Raffle Shop | SLABSNGRABSACO</title>
+  <link rel="stylesheet" href="/target-raffle-club.css">
+  <link rel="stylesheet" href="/raffle-shop.css">
+  <script type="module" src="/target-raffle-club-page.js?v=2"></script>
 </head>
 <body>
-<header class="top"><a class="brand" href="/"><img src="/slabsngrabs-aco-logo-transparent.png" alt="SLABSNGRABSACO logo"><span>SLABSNGRABSACO</span></a>
-<nav><a href="/#pricing">Memberships</a><a href="/#my-profile">My Profile / Sign In</a><a href="/join-discord">Discord</a></nav></header>
-<main>
-<section class="hero">
- <div class="eyebrow">EXCLUSIVE TARGET ACCESS</div>
- <h1>🎯 TARGET<br><em>RAFFLE CLUB</em></h1>
- <p class="intro">Join the private monthly club, select the Target SKUs and quantities you want, then pay their listed prices securely on the website. Your paid purchase enters the first-come-first-served queue.</p>
- <div class="action-row"><a class="outline" href="/#my-profile">Link your Discord in My Profile</a><a class="outline" href="/join-discord">Open Discord</a></div>
-</section>
-<section class="content">
- <div class="cards">
-   <article class="price-card member"><div class="eyebrow">ACO MEMBERS ADD-ON</div><h2>Existing members</h2><p class="price">$5<span>/month</span></p><p>For customers with an active SLABSNGRABSACO profile membership.</p><span class="detail">Adds raffle privileges, not more ACO profiles.</span></article>
-   <article class="price-card"><div class="eyebrow">STANDALONE MEMBERSHIP</div><h2>Raffle Club only</h2><p class="price">$20<span>/month</span></p><p>For people who only want Target Raffle Club without any ACO profile tier.</p><span class="detail">No auto-checkout profiles included.</span></article>
- </div>
- <section class="checkout-panel" aria-labelledby="club-status-title">
-   <div><div class="eyebrow">YOUR MEMBERSHIP</div><h2 id="club-status-title">Check your access</h2>
-   <p id="club-status" role="status" aria-live="polite">Checking your membership…</p>
-   <p id="club-note">Your correct monthly price is determined from your current ACO membership at checkout.</p></div>
-   <div class="buttons">
-     <button id="club-join" type="button" disabled>Join Target Raffle Club</button>
-     <button id="club-manage" type="button" class="secondary" hidden>Manage Subscription</button>
-     <a id="club-signin" href="/#my-profile" class="button secondary" hidden>Sign in / Create Account</a>
-   </div>
- </section>
- <section class="how"><h2>How requests work</h2><div class="how-grid">
-  <article><b>01</b><h3>Join the private channel</h3><p>Pay for the club, link Discord to your website account, and receive the Target Raffle Club Discord role.</p></article>
-  <article><b>02</b><h3>Select SKUs, then pay</h3><p>The owner posts the price of each SKU. Choose one or several products in Discord, then pay the combined item total on this website. The monthly club fee is separate.</p></article>
-  <article><b>03</b><h3>Enter the paid queue</h3><p>Your queue position is recorded after Stripe confirms your payment. Other club members can see the order of paid requests. Further paid purchases enter later in the queue.</p></article>
- </div><p class="fine">If a Target draw order is canceled, payments for the canceled raffle items will be refunded. If only some items or quantities are canceled, a partial refund may be issued. A paid raffle selection does not guarantee retailer fulfillment. Your club subscription renews monthly until canceled and is a separate charge from merchandise.</p></section>
- <section id="club-checkout" class="queue-panel" hidden>
-   <div class="eyebrow">YOUR SELECTED SKUS</div>
-   <h2>Pay for raffle items</h2>
-   <p>Choose SKUs and quantities in your private Discord channel. They appear in this cart until paid. Check all items before you proceed to Stripe Checkout.</p>
-   <div id="club-cart" class="queue-list" aria-live="polite"></div>
-   <p id="club-cart-total" class="club-cart-total">Selected total: $0.00</p>
-   <div class="refund-disclosure">
-    <strong>Cancellation and refund notice</strong>
-    <p>If a Target draw order is canceled, payments for the canceled raffle items will be refunded. If only part of an order is canceled, a partial refund may be issued. A paid selection does not guarantee retailer fulfillment.</p>
-    <label><input type="checkbox" id="club-refund-ack"> I understand the item prices, cancellation policy and possible partial refunds.</label>
-   </div>
-   <div class="action-row"><button id="club-pay" type="button" disabled>Pay selected SKUs</button><button id="club-cart-refresh" class="secondary" type="button">Refresh Cart</button></div>
-   <p id="club-payment-message" role="status" aria-live="polite"></p>
-  </section>
-  <section id="club-orders-panel" class="queue-panel" hidden>
-   <div class="queue-head"><div><div class="eyebrow">PAID ITEM PURCHASES</div><h2>My raffle payments & refunds</h2></div><button id="club-orders-refresh" class="secondary" type="button">Refresh</button></div>
-   <div id="club-orders" class="queue-list"></div>
-  </section>
-  <section id="club-queue-panel" class="queue-panel" hidden>
-   <div class="queue-head"><div><div class="eyebrow">PAYMENT CONFIRMED</div><h2>Club paid item queues</h2></div><button id="club-refresh" class="secondary" type="button">Refresh</button></div>
-   <p>These lists show confirmed paid order priority. Selecting an SKU without completing payment does not give a queue position.</p>
-   <div id="club-queue" class="queue-list"></div>
- </section>
-</section>
-</main><footer><a href="/">SLABSNGRABSACO</a> · Target Raffle Club · <a href="/#faq">Questions?</a></footer>
+  <header class="top">
+    <a class="brand" href="/"><img src="/slabsngrabs-aco-logo-transparent.png" alt="">SLABSNGRABSACO</a>
+    <nav><a href="/#my-profile">My Profile</a><a href="/join-discord" id="discord">Discord</a><a href="#cart">Cart</a><a href="#orders">My orders</a></nav>
+  </header>
+  <main class="content shop">
+    <h1>Raffle Shop</h1>
+    <p id="message" role="status" aria-live="polite"></p>
+    <p id="access" hidden>Sign in and link Discord in <a href="/#my-profile">My Profile</a> to buy and view orders.</p>
+    <section class="queue-panel" aria-labelledby="store-title">
+      <div class="queue-head"><h2 id="store-title">Store</h2><button id="refresh" class="secondary" type="button">Refresh</button></div>
+      <div class="shop-tools">
+        <label>Search <input id="search" type="search" placeholder="Product or SKU"></label>
+        <label>Category <select id="category"></select></label>
+      </div>
+      <p id="sale" hidden></p>
+      <div id="products" class="queue-list"></div>
+    </section>
+    <section id="cart" class="queue-panel" aria-labelledby="cart-title">
+      <h2 id="cart-title">Cart</h2>
+      <div id="cart-items" class="queue-list"></div>
+      <p id="cart-total"></p>
+      <button id="checkout" type="button" disabled>Continue to Stripe</button>
+    </section>
+    <section id="orders" class="queue-panel" aria-labelledby="orders-title">
+      <h2 id="orders-title">My orders</h2>
+      <div id="order-items" class="queue-list"></div>
+      <details id="legacy" hidden>
+        <summary>Previous Raffle Club payments</summary>
+        <p id="legacy-orders"></p>
+        <button id="legacy-billing" class="secondary" type="button" hidden>Manage previous subscription</button>
+      </details>
+    </section>
+  </main>
 </body>
 </html>

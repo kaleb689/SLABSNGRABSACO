@@ -1,0 +1,22 @@
+.shop { max-width: 920px; padding-top: 42px; }
+.shop h1 { font-size: clamp(38px, 7vw, 66px); letter-spacing: -.045em; margin: 0 0 14px; }
+.shop [hidden] { display: none; }
+.shop-tools, .shop-actions { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.shop-tools label, .shop-form label { display: grid; gap: 6px; flex: 1 1 190px; font-size: 14px; }
+.shop input:not([type=checkbox]), .shop select { width: 100%; min-width: 0; padding: 10px; border: 1px solid #4b6682; border-radius: 8px; color: inherit; background: #0b1726; font: inherit; }
+.shop button, .shop .button { padding: 9px 14px; }
+.shop-card { border-left: 3px solid #6674ff; background: #0b1726; overflow-wrap: anywhere; }
+.shop-card img { float: right; width: 76px; height: 76px; object-fit: contain; background: #fff; border-radius: 7px; margin-left: 12px; }
+.shop-card dl { display: flex; flex-wrap: wrap; gap: 10px 24px; margin: 12px 0; }
+.shop-card dt { font-weight: 750; }
+.shop-card dd { margin: 3px 0 0; color: #c1d4e4; }
+.shop-card .shop-actions { clear: both; }
+.shop-card label { display: flex; align-items: center; gap: 8px; }
+.shop-card input[type=number] { width: 76px; }
+.shop-form { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin: 12px 0 18px; }
+.shop-form label:has(input[type=checkbox]) { display: flex; align-items: center; }
+.shop details { margin: 16px 0; }
+.shop summary { cursor: pointer; font-weight: 750; }
+.shop a:focus-visible, .shop button:focus-visible, .shop input:focus-visible, .shop select:focus-visible { outline: 3px solid #a6abff; outline-offset: 3px; }
+.shop [role=status]:empty { display: none; }
+.shop-progress { border-color: #67e6e7; }

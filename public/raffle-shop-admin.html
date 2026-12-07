@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Raffle Shop Admin | SLABSNGRABSACO</title>
+  <link rel="stylesheet" href="/target-raffle-club.css">
+  <link rel="stylesheet" href="/raffle-shop.css">
+  <script type="module" src="/raffle-shop-admin.js"></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/admin"><img src="/slabsngrabs-aco-logo-transparent.png" alt="">SLABSNGRABSACO ADMIN</a>
+    <nav><a href="/admin">Admin Home</a><a href="/target-raffle-club.html">Shop</a><a href="/target-raffle-admin.html">Previous payments</a></nav>
+  </header>
+  <main class="content shop">
+    <h1>Raffle Shop Admin</h1>
+    <p id="message" role="status" aria-live="polite"></p>
+    <div id="shop-admin" hidden>
+      <div class="shop-actions"><button class="secondary" id="refresh" type="button">Refresh shop</button></div>
+      <section class="queue-panel">
+        <h2>Categories</h2>
+        <form id="category-form" class="shop-form"></form>
+        <div id="categories"></div>
+      </section>
+      <section class="queue-panel">
+        <h2>Products &amp; pricing</h2>
+        <form id="product-form" class="shop-form"></form>
+        <div id="products"></div>
+      </section>
+      <section class="queue-panel">
+        <h2>Discounts</h2>
+        <form id="discount-form" class="shop-form"></form>
+        <div id="discounts"></div>
+      </section>
+      <section class="queue-panel">
+        <h2>Inventory</h2>
+        <p id="imap-status"></p>
+        <button id="scan" class="secondary" type="button">Scan mailbox</button>
+        <form id="inventory-form" class="shop-form"></form>
+        <div class="shop-tools">
+          <label>Product <select id="inventory-product"></select></label>
+          <label>Status <select id="inventory-status">
+            <option value="">All statuses</option><option>available</option><option>reserved</option>
+            <option>sold</option><option>removed</option><option>expired</option>
+          </select></label>
+        </div>
+        <div id="inventory" class="queue-list"></div>
+        <div id="inventory-pages" class="shop-actions"></div>
+      </section>
+      <section class="queue-panel">
+        <h2>Recent orders</h2>
+        <p id="discord-status"></p>
+        <div id="orders" class="queue-list"></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

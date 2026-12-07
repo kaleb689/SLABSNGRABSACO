@@ -1,0 +1,229 @@
+import { randomUUID } from "node:crypto";
+import { shopCatalog, snowflake, ShopError } from "./raffle-shop-store.js";
+
+const money = cents => "$" + (cents / 100).toFixed(2);
+const timestamp = iso => "<t:" + Math.floor(new Date(iso).getTime() / 1000) + ":f> (<t:" +
+  Math.floor(new Date(iso).getTime() / 1000) + ":R>)";
+const safe = value => String(value).replace(/([\\*_~`|<>\[\]])/g, "\\$1");
+const button = (label, action, style = 2, disabled = false) =>
+  ({ type: 2, label, custom_id: "raffleshop:" + action, style, disabled });
+const row = (...components) => ({ type: 1, components });
+const allowedMentions = { parse: [] };
+const price = product => money(product.unitCents) + " each" +
+  (product.unitCents < product.regularUnitCents ? " ~~" + money(product.regularUnitCents) + "~~" : "");
+
+export function discordShopCatalog(catalog, view) {
+  const matches = catalog.products.filter(product =>
+    (!view.categoryId || product.categoryId === view.categoryId) &&
+    (!view.search || (product.name + " " + product.sku).toLowerCase().includes(view.search.toLowerCase())));
+  const pages = Math.max(1, Math.ceil(matches.length / 4));
+  view.page = Math.max(0, Math.min(pages - 1, view.page));
+  const visible = matches.slice(view.page * 4, view.page * 4 + 4);
+  const count = matches.reduce((total, product) => total + product.available, 0);
+  const sale = catalog.discounts.slice(0, 2).map(discount =>
+    "🏷️ **" + safe(discount.name) + "**" + (discount.endsAt ? " · ends " + timestamp(discount.endsAt) : ""));
+  const filters = [catalog.categories.find(category => category.id === view.categoryId)?.name, view.search].filter(Boolean);
+  const descriptions = [
+    (filters.length ? filters.map(safe).join(" / ") : "Showing everything for sale") +
+      " · **" + matches.length + " products, " + count + " items** · page " + (view.page + 1) + " of " + pages,
+    ...sale,
+    ...visible.map(product => "• **" + product.available + "×** " + safe(product.name.slice(0, 80)) +
+      " · " + price(product) + " · expires " + timestamp(product.expiresAt))
+  ];
+  if (!visible.length) descriptions.push("No products available.");
+  const embeds = [{ title: "Store", description: descriptions.join("\n\n"), color: 0x5865f2 },
+    ...visible.map(product => ({
+      title: safe(product.name), color: 0x5865f2,
+      ...(product.imageUrl ? { thumbnail: { url: product.imageUrl } } : {}),
+      fields: [
+        { name: "Price", value: price(product), inline: true },
+        { name: "Available", value: String(product.available), inline: true },
+        { name: "Retailer", value: safe(product.retailer), inline: true },
+        { name: "Raffle expires", value: "⌛ Expires " + timestamp(product.expiresAt) },
+        { name: "Shipping", value: safe(product.shipping) }
+      ]
+    }))];
+  const components = [];
+  if (visible.length) components.push(row({ type: 3, custom_id: "raffleshop:product:" + view.id,
+    placeholder: "Choose a product", options: visible.map(product => ({
+      label: product.name.slice(0, 100), value: product.id,
+      description: (product.available + " available · " + money(product.unitCents) + " each" +
+        (product.regularUnitCents > product.unitCents ? " (" +
+          Math.round(100 * (1 - product.unitCents / product.regularUnitCents)) + "% off)" : "")).slice(0, 100)
+    })) }));
+  const categoryPage = Math.min(view.categoryPage, Math.max(0, Math.ceil(catalog.categories.length / 24) - 1));
+  if (catalog.categories.length) components.push(row({ type: 3, custom_id: "raffleshop:category:" + view.id,
+    placeholder: "Filter by category", options: [
+      { label: "All categories", value: "all", default: !view.categoryId },
+      ...catalog.categories.slice(categoryPage * 24, categoryPage * 24 + 24).map(category => ({
+        label: category.name, value: category.id, default: category.id === view.categoryId
+      }))
+    ] }));
+  components.push(row(button("◀ Prev", "prev:" + view.id, 2, view.page === 0),
+    button("Next ▶", "next:" + view.id, 2, view.page + 1 === pages),
+    button("🔎 Search", "search:" + view.id),
+    button("Clear filters", "clear:" + view.id, 2, !view.categoryId && !view.search),
+    button("🛒 Cart", "cart:" + view.id, 1)));
+  components.push(row(button("📦 My orders", "orders:" + view.id), button("Help", "help:" + view.id),
+    ...(catalog.categories.length > 24 ? [button("More categories", "categories:" + view.id)] : [])));
+  return { embeds, components, allowed_mentions: allowedMentions };
+}
+
+export function createShopDiscord({ store, baseUrl, findAccount, getCart, updateCart, getOrders }) {
+  let discord;
+  const views = new Map();
+  const dmInFlight = new Set();
+  const shopUrl = baseUrl + "/target-raffle-club.html";
+  const status = () => discord ? { ready: true, guildId: discord.guildId, channelId: discord.channelId } : { ready: false };
+  function newView(userId) {
+    const now = Date.now();
+    for (const [key, value] of views) if (now - value.createdAt > 1800000) views.delete(key);
+    const id = randomUUID();
+    const view = { id, userId, page: 0, categoryPage: 0, search: "", categoryId: null, createdAt: now };
+    views.set(id, view);
+    return view;
+  }
+  async function provision(context) {
+    const name = "raffle-shop";
+    const configuredId = process.env.RAFFLE_SHOP_DISCORD_CHANNEL_ID;
+    let channel = context.channels.find(ch => ch.type === 0 && (configuredId ? ch.id === configuredId : ch.name === name));
+    if (configuredId && !channel) throw Error("Configured raffle shop channel was not found in the guild.");
+    if (!channel) channel = await context.api("/guilds/" + context.guildId + "/channels", "POST", {
+      name, type: 0, topic: "Browse available products and pay securely through SLABSNGRABSACO.",
+      permission_overwrites: [
+        { id: context.guildId, type: 0, allow: "66560", deny: "2048" },
+        { id: context.appId, type: 1, allow: "84992", deny: "0" }
+      ]
+    });
+    const payload = {
+      embeds: [{ title: "Raffle Shop", color: 0x5865f2,
+        description: "Browse products, check prices and availability, and manage your cart. Link Discord to your SLABSNGRABSACO account to buy and view your orders." }],
+      components: [row(button("Browse store", "open", 1),
+        { type: 2, style: 5, label: "Open shop website", url: shopUrl })],
+      allowed_mentions: allowedMentions
+    };
+    const route = "/channels/" + channel.id + "/messages";
+    const existing = (await store.read()).panel;
+    if (existing?.channelId === channel.id) {
+      try {
+        await context.api(route + "/" + existing.messageId, "PATCH", payload);
+        discord = { ...context, channelId: channel.id };
+        return true;
+      } catch (error) {
+        if (!/HTTP 404/.test(error.message)) throw error;
+      }
+    }
+    const sent = await context.api(route, "POST", { ...payload, nonce: "raffle-shop-panel", enforce_nonce: true });
+    await store.change(state => (state.panel = { channelId: channel.id, messageId: sent.id }));
+    discord = { ...context, channelId: channel.id };
+    return true;
+  }
+  async function handle(d) {
+    if (!discord || d.guild_id !== discord.guildId || d.channel_id !== discord.channelId) return false;
+    const userId = String(d.member?.user?.id || "");
+    if (!snowflake(userId)) return false;
+    const [, action, viewId, productId] = String(d.data.custom_id).split(":");
+    const callback = "/interactions/" + d.id + "/" + d.token + "/callback";
+    let acknowledged = false;
+    const respond = async (type, data) => {
+      await discord.api(callback, "POST", { type, data });
+      acknowledged = true;
+    };
+    const link = (label, url = shopUrl) => ({ type: 2, style: 5, label, url });
+    const reply = (content, components = []) =>
+      respond(4, { content, components, allowed_mentions: allowedMentions, flags: 64 });
+    const modal = (title, actionId, label, max) => respond(9, {
+      title, custom_id: "raffleshop:" + actionId,
+      components: [row({ type: 4, style: 1, custom_id: "value", label, max_length: max, required: true })]
+    });
+    try {
+      const view = action === "open" ? newView(userId) : views.get(viewId);
+      if (!view || view.userId !== userId || Date.now() - view.createdAt > 1800000) {
+        return await reply("This store view expired. Open the store again.");
+      }
+      if (action === "search") return await modal("Search the store", "searched:" + view.id, "What are you looking for?", 80);
+      if (action === "product") return await modal("Set cart quantity",
+        "quantity:" + view.id + ":" + d.data.values[0], "Quantity (0 to remove)", 3);
+      if (action === "help") return await reply("Select a product and enter a quantity. Open Cart to check out. " +
+        "Available stock closes at the displayed time. Paid orders appear in My orders and are confirmed by private Discord DM.");
+      const value = String(d.data.components?.flatMap(component => component.components || [component.component])
+        .find(component => component?.custom_id === "value")?.value || "");
+      if (["quantity", "cart", "orders"].includes(action)) {
+        await respond(5, { flags: 64 });
+        const update = (content, components = []) => discord.api(
+          "/webhooks/" + discord.appId + "/" + d.token + "/messages/@original",
+          "PATCH", { content, components, allowed_mentions: allowedMentions });
+        try {
+          const account = await findAccount(userId);
+          if (!account) return await update("Link your Discord account on the website to continue.", [row(link("Open website"))]);
+          if (action === "quantity") {
+            if (!/^\d{1,3}$/.test(value)) throw new ShopError("Enter a quantity from 0 to 100.");
+            await updateCart(account.id, productId, Number(value));
+          }
+          if (action === "orders") {
+            const orders = await getOrders(account.id);
+            return await update(orders.slice(0, 10).map(order => "**" + order.id.slice(0, 8) + "** · " +
+              order.status + " · " + money(order.totalCents)).join("\n") || "You have no shop orders.",
+            [row(link("View my orders", shopUrl + "#orders"))]);
+          }
+          const cart = await getCart(account.id);
+          const summary = cart.lines.slice(0, 10).map(line =>
+            line.quantity + "× " + safe(line.name.slice(0, 85)) + " · " +
+              (line.quantity > line.available ? "unavailable" : money(line.unitCents * line.quantity)));
+          return await update(summary.join("\n") + (cart.lines.length > 10 ? "\n+" + (cart.lines.length - 10) + " more" : "") +
+            (summary.length ? "\n**Total: " + money(cart.totalCents) + "**" : "Your cart is empty."),
+          [row(link("Open cart & checkout", shopUrl + "#cart"))]);
+        } catch (error) {
+          return await update(error instanceof ShopError ? error.message : "The shop could not update your request.");
+        }
+      }
+      const catalog = shopCatalog(await store.read());
+      if (action === "prev") view.page--;
+      if (action === "next") view.page++;
+      if (action === "category") {
+        const selected = d.data.values?.[0];
+        view.categoryId = catalog.categories.find(category => category.id === selected)?.id || null;
+        view.page = 0;
+      }
+      if (action === "categories") view.categoryPage = (view.categoryPage + 1) % Math.ceil(catalog.categories.length / 24);
+      if (action === "searched" || action === "clear") {
+        view.search = action === "searched" ? value.trim().slice(0, 80) : "";
+        if (action === "clear") view.categoryId = null;
+        view.page = 0;
+      }
+      const data = discordShopCatalog(catalog, view);
+      if (action === "open" || action === "searched") await respond(4, { ...data, flags: 64 });
+      else await respond(7, data);
+    } catch (error) {
+      console.error("Raffle shop Discord interaction failed", error.name);
+      if (!acknowledged) await reply("The store is temporarily unavailable.").catch(() => {});
+    }
+    return true;
+  }
+  async function fulfill(order) {
+    if (!discord || order.discordDeliveredAt || dmInFlight.has(order.id)) return;
+    dmInFlight.add(order.id);
+    try {
+      const account = await findAccount(order.discordUserId);
+      if (!account || String(account.id) !== order.accountId) return;
+      const dm = await discord.api("/users/@me/channels", "POST", { recipient_id: order.discordUserId });
+      const summary = order.lines.slice(0, 8).map(line => line.quantity + "× " + safe(line.name.slice(0, 80)));
+      const prefix = "**Raffle Shop order confirmed** · " + order.id.slice(0, 8) + "\n";
+      const sent = await discord.api("/channels/" + dm.id + "/messages", "POST", {
+        content: prefix + summary.join("\n") + "\n**Paid: " + money(order.totalCents) + "**",
+        components: [row({ type: 2, style: 5, label: "View order", url: shopUrl + "?order=" + order.id + "#orders" })],
+        allowed_mentions: allowedMentions, nonce: order.id.replaceAll("-", "").slice(0, 24), enforce_nonce: true
+      });
+      await store.change(state => {
+        const current = state.orders.find(item => item.id === order.id);
+        if (!current || current.discordDeliveredAt) return;
+        current.discordDeliveredAt = new Date().toISOString();
+        current.discordMessageId = sent.id;
+        return true;
+      });
+    } finally {
+      dmInFlight.delete(order.id);
+    }
+  }
+  return { provision, handle, fulfill, status };
+}

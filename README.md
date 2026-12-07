@@ -109,3 +109,43 @@ The ACO profile form records only a boolean `cvvConfirmed` value indicating that
 
 ## Private admin portal
 The public site does not link to the admin portal. After deployment, access it directly at `/admin`. Set a unique strong `ADMIN_PASSWORD` in the host environment. Production should use HTTPS and MFA/identity-aware access in front of `/admin`; never commit the password to source control.
+
+## Raffle Shop
+
+Open `/target-raffle-club.html` for the store and `/raffle-shop-admin.html` for catalog,
+pricing, discounts, stock and orders. Old Raffle Club records and refund tools remain
+at `/target-raffle-admin.html`. Existing subscriptions can be managed from the shop
+order history. The shop uses the existing signed Stripe webhook and Discord bot.
+Checkout collects U.S. shipping addresses in Stripe. The paid-order card in Admin
+links to the Checkout session for shipping details.
+
+The Discord bot provisions `#raffle-shop` on startup. To use an existing text channel,
+set `RAFFLE_SHOP_DISCORD_CHANNEL_ID` to its ID. The bot needs View Channel, Send
+Messages, Embed Links, and Read Message History there. Automatic channel creation
+also requires Manage Channels. A verified site-to-Discord link is required for
+cart, checkout and private order delivery. The Discord receipt links to the
+customer's authenticated order and never contains shipping details.
+
+### Inventory mailbox
+
+Configure the storefront's operator-controlled mailbox in Render with
+`RAFFLE_SHOP_IMAP_HOST`, `RAFFLE_SHOP_IMAP_USER`, `RAFFLE_SHOP_IMAP_PASSWORD`
+and `RAFFLE_SHOP_IMAP_SIGNING_KEY` (at least 32 characters). Optional
+`RAFFLE_SHOP_IMAP_PORT` and `RAFFLE_SHOP_IMAP_FOLDER` default to 993 and INBOX.
+The scanner reads the designated folder every two minutes and can also be run
+from Admin. Use a dedicated folder for stock messages.
+
+The allocation producer sends a plain-text email with subject
+`SLABSNGRABSACO Raffle Shop Allocation`. The first line is the lowercase hex
+HMAC-SHA256 of the exact second line using the shared signing key. The second
+line is a single JSON object such as
+`{"id":"allocation-81","sku":"EXAMPLE-SKU","quantity":2}`. Create the matching
+SKU in Admin first and use a unique ID for every allocation. The IMAP receipt time
+determines the next calendar day's 11 AM Eastern cutoff. Manual stock additions
+follow the same rule. Existing Stripe reservations lock the price and stock
+through their payment window.
+
+The shop stores one atomic inventory and order ledger on the existing persistent
+disk. Keep the service on one Node instance while using the file-backed store.
+Run the shop and legacy Raffle Club tests with
+`node --test test/raffle-shop.test.mjs tests/raffle-shop-pricing.test.js test/target-raffle-*.test.mjs`.

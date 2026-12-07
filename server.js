@@ -5,6 +5,7 @@ import {registerAdminBulkProfileAssignments, customProfileExpiration} from "./ad
 import {registerStudioLinkedLoginSync} from "./server-studio-linked-login-sync.js";
 import {ownerWalmartUnused} from "./owner-walmart-unused.js";
 import { registerPrivateStudioLicensing } from "./private-studio-license.js";
+import { registerRaffleShop } from "./raffle-shop.js";
 import { registerTargetRaffleClub } from "./target-raffle-club.js";
 import { createBillingReceiptHandler } from "./billing-receipts.js";
 import { createCustomerPaymentActions } from "./customer-payment-records.js";
@@ -7339,6 +7340,7 @@ let privateStudioLicensing;
 let billingReceiptHandler;
 let membershipExtensionCommerce;
 let targetRaffleClub;
+let raffleShop;
 
 /* -------------------------------------------------------
    STRIPE WEBHOOK
@@ -7381,6 +7383,7 @@ app.post(
     try {
       // Standalone desktop licensing only; customer vault data is never accessed.
       if (privateStudioLicensing) await privateStudioLicensing.onStripeEvent(event);
+      if (raffleShop && await raffleShop.onStripeEvent(event)) return res.json({ received: true });
       if (targetRaffleClub) await targetRaffleClub.onStripeEvent(event);
       if (billingReceiptHandler) await billingReceiptHandler.onStripeEvent(event);
 
@@ -8539,7 +8542,11 @@ targetRaffleClub = registerTargetRaffleClub({
   app, stripe, requireCustomer, requireAdmin,
   dataDir: DATA_DIR, baseUrl: BASE_URL,
   getAccounts: getCustomerAccounts,
-  getActiveMemberProfiles: getCustomerProfileAllowance
+  getActiveMemberProfiles: getCustomerProfileAllowance, salesClosed: true
+});
+raffleShop = registerRaffleShop({
+  app, stripe, requireCustomer, requireAdmin, dataDir: DATA_DIR, baseUrl: BASE_URL,
+  getAccounts: getCustomerAccounts
 });
 
 
@@ -51374,6 +51381,7 @@ await initializeArrayFile(
         });
         startDiscordCommunity({
           raffleClub: targetRaffleClub,
+          raffleShop: raffleShop.discord,
           token: String(process.env.DISCORD_BOT_TOKEN || "").trim(),
           channelId: String(process.env.DISCORD_SUCCESS_CHANNEL_ID || "").trim(),
           getChannelId: async () => (await resolvedDiscordSuccessConfig()).channelId,
