@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { buildDiscordSkuAuditBatch } from "./discord-sku-audit.js";
+import { importantPaidOverwrites, importantPaidVisibilityMatches, isImportantPublicChannel } from "./discord-important-access.js";
 
 const skuAuditContext = new AsyncLocalStorage();
 import fs from "node:fs/promises";
@@ -1250,7 +1251,7 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
     return response.json();
   }
   let serverRolesChannelId, upcomingChannelId, inStoreChannelId, inStoreRoleId; const retailerRoleIds = new Map();
-  let guildId, askChannelId, supportCategoryId, alertsChannelId, ticketLobbyId, raffleHelpChannelId, oneOnOneLobbyId, chatCategoryId, introChannelId, rulesChannelId, giveawayChannelId, suggestionChannelId, skuRequestsChannelId, targetSkuListChannelId, adminChannelId, adminProfilesChannelId, ownerId, staffRoleId, ogRoleId, appId, roles = [];
+  let guildId, askChannelId, supportCategoryId, alertsChannelId, ticketLobbyId, raffleHelpChannelId, paidImportantRoleId, oneOnOneLobbyId, chatCategoryId, introChannelId, rulesChannelId, giveawayChannelId, suggestionChannelId, skuRequestsChannelId, targetSkuListChannelId, adminChannelId, adminProfilesChannelId, ownerId, staffRoleId, ogRoleId, appId, roles = [];
   let dropRecapController = null, dropControlSourceGuildId = null, dropControlChannelId = null;
   async function cleanupLegacyLapseAlerts() {
     let removed = 0, scanned = 0, matched = 0;
@@ -1340,6 +1341,41 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
       ...(ownerId ? [{ id: ownerId, type: 1, allow: "68608" }] : [])
     ];
   }
+  const importantIds = () => ({ guildId, paidRoleId: paidImportantRoleId, staffRoleId, appId, ownerId });
+  const restrictedImportant = (rows = readOnlyOverwrites()) => importantPaidOverwrites(rows, importantIds());
+  async function ensureImportantPaidRole() {
+    const name = "ACO Membership Access";
+    const matching = (await api(`/guilds/${guildId}/roles`)).filter(item => item.name.toLowerCase() === name.toLowerCase());
+    if (matching.length > 1) throw Error("Duplicate ACO Membership Access roles.");
+    let role = matching[0];
+    if (!role) role = await api(`/guilds/${guildId}/roles`, "POST", { name, permissions:"0", mentionable:false, hoist:false });
+    if (!/^\d{17,22}$/.test(String(role?.id)) || role.managed || String(role.permissions) !== "0") throw Error("ACO membership access role must be unprivileged.");
+    paidImportantRoleId = String(role.id);
+  }
+  async function enforceImportantAccess() {
+    const all = await api(`/guilds/${guildId}/channels`);
+    const category = all.find(item => item.type===4 && normalizeName(item.name)==="important");
+    if (!category) throw Error("Important category not found.");
+    const children = all.filter(item=>item.parent_id===category.id);
+    const restricted = children.filter(item=>!isImportantPublicChannel(item.name));
+    for(const channel of [category,...restricted]){
+      const expected=restrictedImportant(channel.permission_overwrites||[]);
+      if(!sameOverwrites(channel.permission_overwrites,expected))
+        await api(`/channels/${channel.id}`,"PATCH",{permission_overwrites:expected});
+    }
+    // Refresh after category updates in case synced children inherited changes.
+    const current=await api(`/guilds/${guildId}/channels`);
+    const publicChannels=current.filter(item=>item.parent_id===category.id&&isImportantPublicChannel(item.name));
+    for(const channel of publicChannels)await ensureReadOnly(channel);
+    const confirmed=await api(`/guilds/${guildId}/channels`);
+    const checked=confirmed.filter(item=>item.id===category.id||item.parent_id===category.id);
+    const failed=checked.filter(item=>item.id===category.id||!isImportantPublicChannel(item.name))
+      .filter(item=>!importantPaidVisibilityMatches(item.permission_overwrites,importantIds()));
+    if(failed.length||checked.filter(item=>item.parent_id===category.id&&isImportantPublicChannel(item.name))
+      .some(item=>!sameOverwrites(item.permission_overwrites,readOnlyOverwrites())))throw Error("Important permissions readback did not match policy.");
+    discordCommunityStatus.importantPaidAccessReady=true;
+    console.log("Important membership visibility confirmed:",JSON.stringify({restricted:restricted.map(item=>item.name),public:publicChannels.map(item=>item.name)}));
+  }
   async function ensureReadOnly(channel) {
     const expected = readOnlyOverwrites();
     if (!sameOverwrites(channel.permission_overwrites, expected)) {
@@ -1369,8 +1405,8 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
       console.warn("Target SKU master public placement skipped: missing channel or Target Drops parent");
       return false;
     }
-    const permissions = targetMasterPublicOverwrites(guildId, appId, ownerId);
-    const topic = "SLABSNGRABSACO Target SKU Master. All members can view. Only the server owner manages SKUs.";
+    const permissions = restrictedImportant(targetMasterPublicOverwrites(guildId, appId, ownerId));
+    const topic = "SLABSNGRABSACO Target SKU Master. Active paid ACO members can view. Only the server owner manages SKUs.";
     if (catalog.parent_id !== targetDrop.parent_id ||
         !sameOverwrites(catalog.permission_overwrites, permissions) ||
         catalog.topic !== topic) {
@@ -1387,16 +1423,11 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
       await api("/guilds/" + guildId + "/channels", "PATCH", placement.positions);
     }
     const confirmed = await api("/channels/" + catalog.id);
-    const visibleToAll = (confirmed.permission_overwrites || []).some(item =>
-      String(item.id) === String(guildId) && Number(item.type) === 0 &&
-      (BigInt(item.allow || "0") & 1024n) === 1024n &&
-      (BigInt(item.allow || "0") & 65536n) === 65536n &&
-      (BigInt(item.deny || "0") & 1024n) === 0n);
+    const paidOnly = importantPaidVisibilityMatches(confirmed.permission_overwrites, importantIds());
     const parentMatches = String(confirmed.parent_id) === String(targetDrop.parent_id);
-    if (!visibleToAll || !parentMatches) throw new Error("Channel move or public view permissions were not applied.");
-    console.log("Target SKU master public placement:", JSON.stringify({
-      channelId: catalog.id, targetDropId,
-      parentId: confirmed.parent_id, visibleToAll, positionUpdated: placement.changed
+    if (!paidOnly || !parentMatches) throw new Error("Target master paid visibility was not applied.");
+    console.log("Target SKU master membership placement:", JSON.stringify({
+      channelId: catalog.id, targetDropId, parentId: confirmed.parent_id, paidOnly, positionUpdated: placement.changed
     }));
     return true;
   }
@@ -1710,6 +1741,7 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
       name: "Support Staff", color: 0x41b6e6, permissions: "0", mentionable: false, hoist: false
     });
     staffRoleId = staff.id;
+    await ensureImportantPaidRole();
     let ogRole = existing.find(item => item.name.toLowerCase() === "og member" && !item.managed);
     if (!ogRole) ogRole = await api(`/guilds/${guildId}/roles`, "POST", {
       name: "OG Member", color: 0xffd83d, permissions: "0", mentionable: false, hoist: false
@@ -1958,7 +1990,7 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
       const found = names.map(name => channels.find(item => [0, 5].includes(item.type) && dropChannelKind(item.name) === name));
       let important = channels.find(item => item.type === 4 && normalizeName(item.name) === "important");
       if (!important) {
-        important = await api(`/guilds/${guildId}/channels`, "POST", { name: "Important", type: 4 });
+        important = await api(`/guilds/${guildId}/channels`, "POST", { name: "Important", type: 4, permission_overwrites: restrictedImportant([]) });
         channels.push(important);
       }
       // Reconcile the two primary drop channels BEFORE binding their IDs.
@@ -1970,8 +2002,8 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
           ? "Upcoming product drops: owner and staff post release details. Members can choose SKUs or skip individual drops."
           : "Tonight's product drops: owner and staff post release details and SKUs. Members can choose SKUs or skip tonight.";
         if (!found[index]) {
-          const overwrites = readOnlyOverwrites().map(item =>
-            item.id === appId ? dropBotPermissionOverwrite(item, appId) : item);
+          const overwrites = restrictedImportant(readOnlyOverwrites().map(item =>
+            item.id === appId ? dropBotPermissionOverwrite(item, appId) : item));
           const created = await api(`/guilds/${guildId}/channels`, "POST", {
             name: "❗️│" + label, type: 0, parent_id: important.id, topic,
             permission_overwrites: overwrites
@@ -2050,11 +2082,11 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
         const parentId = upcoming?.parent_id || important.id;
         const inStoreName = "❗️│in-store-drops";
         const inStoreTopic = "SLABSNGRABSACO In-Store Drops: in-store release info and SKUs to view. No SKU selection here.";
-        const inStoreOverwrites = readOnlyOverwrites().map(item => {
+        const inStoreOverwrites = restrictedImportant(readOnlyOverwrites().map(item => {
           if (item.id !== appId) return item;
           const bot = dropBotPermissionOverwrite(item, appId);
           return { ...bot, allow: (BigInt(bot.allow) | 131072n).toString() };
-        });
+        }));
         let inStore = channels.find(item => [0, 5].includes(item.type) && dropChannelKind(item.name) === "instoredrops");
         if (!inStore) {
           inStore = await api(`/guilds/${guildId}/channels`, "POST", {
@@ -2106,8 +2138,8 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
          const channelName = "❗️│" + spec.slug;
          const topic = "SLABSNGRABSACO " + spec.label +
            ": staff post product names and SKUs; paid members select quantities privately with Confirm Selections.";
-         const overwrites = readOnlyOverwrites().map(item =>
-           item.id === appId ? dropBotPermissionOverwrite(item, appId) : item);
+         const overwrites = restrictedImportant(readOnlyOverwrites().map(item =>
+           item.id === appId ? dropBotPermissionOverwrite(item, appId) : item));
          let channel = channels.find(item =>
            [0, 5].includes(item.type) && normalizeName(item.name) === spec.key);
          if (!channel) {
@@ -2163,6 +2195,7 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
            console.error("Target SKU master public placement:", error.message);
          });
        }
+       await enforceImportantAccess();
        discordCommunityStatus.importantReady = found.every(Boolean);
       if (!discordCommunityStatus.importantReady) {
         importantError = `Important: missing ${names.filter((name, index) => !found[index]).join(", ")}`;
@@ -2418,6 +2451,11 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
       if (changed && introChannelId) await refreshIntro();
       if (missing.length) diamondError = `Diamond channel names: missing ${missing.join(", ")}`;
     } catch (error) { diamondError = `Diamond channel names: ${error.message}`; }
+    try { await enforceImportantAccess(); } catch(error) {
+      discordCommunityStatus.importantPaidAccessReady=false;
+      importantError="Important paid membership visibility: "+error.message;
+      console.error("Important membership visibility:",error.message);
+    }
     if (raffleShop?.status().ready) {
       try {
         await placeRaffleCategoryBelowIntro();
@@ -2488,7 +2526,7 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
     await recordRetailerSubscriber(userId,rolesForMember);
     return synced;
   }
-  async function syncMember(userId, allowance, ogMember = false) {
+  async function syncMember(userId, allowance, ogMember = false, paidAccess) {
     if (!guildId || roles.length !== LEVELS.length) return;
     const wanted = [...roles].reverse().find(level => allowance >= level.profiles);
     let member;
@@ -2498,6 +2536,10 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
       const has = member.roles.includes(role.id);
       if (has && role.id !== wanted?.id) await api(`/guilds/${guildId}/members/${userId}/roles/${role.id}`, "DELETE");
       if (!has && role.id === wanted?.id) await api(`/guilds/${guildId}/members/${userId}/roles/${role.id}`, "PUT");
+    }
+    if (paidImportantRoleId && typeof paidAccess === "boolean") {
+      const hasPaid=member.roles.includes(paidImportantRoleId);
+      if(hasPaid!==paidAccess)await api(`/guilds/${guildId}/members/${userId}/roles/${paidImportantRoleId}`,paidAccess?"PUT":"DELETE");
     }
     if (ogRoleId) {
       const hasOg = member.roles.includes(ogRoleId);
@@ -2517,7 +2559,7 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
       for (const userId of pending) {
         // A customer who reconnected this identity keeps the role for their current tier.
         if (accounts.some(account => account.discordLinkedAt && account.discordUserId === userId)) continue;
-        try { await syncMember(userId, 0); }
+        try { await syncMember(userId, 0, false, false); }
         catch (error) { retry.push(userId); console.error("Discord role removal retry:", error.message); }
       }
       await writeRemovals(dataDir, retry);
@@ -2532,8 +2574,10 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
       await removeOldRoles();
       const accounts=await getAccounts();
       const targets=await collectDiscordRoleEntitlements(accounts,{getAllowance,getOgStatus});
+      const paidTargets=typeof getPaidSkuAllowance==="function"?await collectDiscordRoleEntitlements(accounts,{getAllowance:getPaidSkuAllowance}):[];
+      const paidById=new Map(paidTargets.map(item=>[item.discordUserId,item.allowance>0]));
       for(const target of targets){
-        try{await syncMember(target.discordUserId,target.allowance,target.ogMember);}
+        try{await syncMember(target.discordUserId,target.allowance,target.ogMember,paidById.get(target.discordUserId));}
         catch(error){console.error("Discord tier sync:",error.message);}
       }
       discordCommunityStatus.lastRoleSyncAt = new Date().toISOString();
@@ -5945,7 +5989,10 @@ Answer general website and Discord questions broadly: navigation, step-by-step s
         const code = String(d.data.options?.find(item => item.name === "code")?.value || "").trim().toUpperCase();
         const message = await consumeCode(dataDir, code, userId, d.member?.user?.username, getAccounts, saveAccounts);
         if (message) return await reply(message);
-        try { const account = (await getAccounts()).find(item => item.discordUserId === userId); await syncMember(userId, await getAllowance(account.id), await getOgStatus(account.id)); }
+        try { const linked=(await getAccounts()).filter(item=>item.discordUserId===userId);
+          const target=(await collectDiscordRoleEntitlements(linked,{getAllowance,getOgStatus}))[0];
+          const paid=typeof getPaidSkuAllowance==="function"?(await collectDiscordRoleEntitlements(linked,{getAllowance:getPaidSkuAllowance}))[0]:null;
+          if(target)await syncMember(userId,target.allowance,target.ogMember,paid?paid.allowance>0:undefined); }
         catch (error) { console.error("Discord role after linking:", error.message); }
         return await reply("Your Discord account is linked. Your membership role will update automatically.");
       }
@@ -6299,6 +6346,7 @@ Answer general website and Discord questions broadly: navigation, step-by-step s
   setInterval(() => void refreshTcgcsvMarket(), 24 * 60 * 60 * 1000).unref?.();
   setInterval(() => void refreshTargetSkuPrices(), 24 * 60 * 60 * 1000).unref?.();
   setInterval(syncAll, 60000).unref?.();
+  setInterval(()=>{if(paidImportantRoleId&&guildId)void enforceImportantAccess().catch(error=>{discordCommunityStatus.importantPaidAccessReady=false;console.error("Important membership visibility:",error.message);});},5*60000).unref?.();
   setInterval(() => void sweepJoinedDrawingSuccessPosts(), 2 * 60000).unref?.();
   setInterval(()=>void refreshChristmasBranding(),60*60*1000).unref?.();
   // Periodic idempotent safety net for messages missed while a deployment

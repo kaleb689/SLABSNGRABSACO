@@ -427,7 +427,7 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
     const runSync = () => void mailbox.sync().catch(error => console.error("Raffle Shop IMAP:", error.message));
     setInterval(runSweep, 60000).unref();
     setInterval(() => { void discord.notifyRemovedStock(); void discord.publishStockAlerts(); }, 60000).unref();
-    const runWinScan = () => void winScanner.sync().catch(error => console.error("Raffle Shop linked scan failed:", error.name));
+    const runWinScan = () => void winScanner.sync().then(result => console.log("Raffle linked scan summary:", JSON.stringify({ mailboxes:result.mailboxes, scanned:result.scanned, wins:result.wins, updated:result.updated, diagnostics:result.diagnostics, failures:result.failures }))).catch(error => console.error("Raffle Shop linked scan failed:", error.name));
     setTimeout(runWinScan, 30000).unref();
     setInterval(runWinScan, 300000).unref();
     if (mailbox.status().configured) {
