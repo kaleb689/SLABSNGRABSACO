@@ -2418,6 +2418,15 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
       if (changed && introChannelId) await refreshIntro();
       if (missing.length) diamondError = `Diamond channel names: missing ${missing.join(", ")}`;
     } catch (error) { diamondError = `Diamond channel names: ${error.message}`; }
+    if (raffleShop?.status().ready) {
+      try {
+        await placeRaffleCategoryBelowIntro();
+        discordCommunityStatus.raffleCategoryPositionReady = true;
+      } catch (error) {
+        discordCommunityStatus.raffleCategoryPositionReady = false;
+        console.error("Raffle category order:", error.message);
+      }
+    }
     for (const command of [
       { name: "link", description: "Link your website account to your Discord membership", options: [{ type: 3, name: "code", description: "Your private code from My Profile", required: true }] },
       { name: "ask", description: "Ask the support AI a website or botting question", options: [{ type: 3, name: "question", description: "Your question (no private account details)", required: true }] },
@@ -2673,6 +2682,25 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
     introRefreshTimer = setTimeout(() => void refreshIntro().catch(error =>
       console.error("Discord intro refresh:", error.message)), 2000);
     introRefreshTimer.unref?.();
+  }
+
+  async function placeRaffleCategoryBelowIntro() {
+    const orderedCategories = channels => channels.filter(channel => channel.type === 4)
+      .sort((a,b) => Number(a.position) - Number(b.position) || String(a.id).localeCompare(String(b.id)));
+    const current = orderedCategories(await api(`/guilds/${guildId}/channels`));
+    const intro = current.find(item => normalizeName(item.name) === "intro");
+    const raffle = current.find(item => normalizeName(item.name) === "targetraffleclub");
+    if (!intro || !raffle) throw new Error("Intro or Target Raffle Club category was not found.");
+    if (current.indexOf(raffle) !== current.indexOf(intro) + 1) {
+      const next = current.filter(item => item.id !== raffle.id);
+      next.splice(next.findIndex(item => item.id === intro.id) + 1, 0, raffle);
+      const positions = next.map((item, position) => ({ id: item.id, position }));
+      await api(`/guilds/${guildId}/channels`, "PATCH", positions);
+    }
+    const confirmed = orderedCategories(await api(`/guilds/${guildId}/channels`));
+    const introIndex = confirmed.findIndex(item => item.id === intro.id);
+    if (introIndex < 0 || confirmed[introIndex + 1]?.id !== raffle.id) throw new Error("Discord did not confirm the raffle category directly after Intro.");
+    console.log("Raffle category directly below Intro confirmed:", raffle.id);
   }
 
   async function setupRaffleSection(shopChannelId) {

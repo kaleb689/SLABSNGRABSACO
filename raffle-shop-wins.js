@@ -8,6 +8,7 @@ import { authenticateRaffleWin } from "./raffle-shop-win-auth.js";
 
 const day = 86400000;
 const mailboxDeadlineMs = 75000;
+const maxNoticeBytes = 1000000;
 
 function targetProductSku(value) {
   try {
@@ -182,7 +183,7 @@ export function autoStockVerifiedWins(state, now = Date.now()) {
 export function createLinkedWinScanner({ store, getSources }) {
   let running, lastResult, progress, error;
   let revision = randomUUID();
-  async function scanSource(source, products) {
+  async function scanSource(source, products, wins, diagnostics) {
     const client = protectImapClient(source.client());
     const deadline = setTimeout(() => client.close(), mailboxDeadlineMs);
     try {
@@ -195,12 +196,15 @@ export function createLinkedWinScanner({ store, getSources }) {
           since: new Date(cutoff - day), or: ["raffle", "drawing", "lottery", "selected", "winner", "you won"]
             .map(subject => ({ subject }))
         }, { uid: true });
-        if (!uids?.length) return [];
-        const wins = [];
-        for (let offset = 0; offset < uids.length; offset += 25) {
-          const messages = await client.fetchAll(uids.slice(offset, offset + 25),
+        if (!uids?.length) return;
+        // Prioritize the newest messages; retain successful reads if an inbox later times out.
+        const newest = [...uids].sort((a,b) => Number(b) - Number(a));
+        for (let offset = 0; offset < newest.length; offset += 25) {
+          const messages = await client.fetchAll(newest.slice(offset, offset + 25),
             { uid: true, envelope: true, internalDate: true, size: true }, { uid: true });
-          const eligible = messages.filter(row => row.size <= 250000 && new Date(row.internalDate).getTime() >= cutoff);
+          const recent = messages.filter(row => new Date(row.internalDate).getTime() >= cutoff);
+          diagnostics.oversized += recent.filter(row => row.size > maxNoticeBytes).length;
+          const eligible = recent.filter(row => Number.isFinite(row.size) && row.size <= maxNoticeBytes);
           if (!eligible.length) continue;
           for await (const message of client.fetch(eligible.map(row => row.uid),
             { source: true, envelope: true, internalDate: true }, { uid: true })) {
@@ -208,9 +212,13 @@ export function createLinkedWinScanner({ store, getSources }) {
             const sender = message.envelope?.from?.[0]?.address;
             const subject = message.envelope?.subject;
             const receivedAt = new Date(message.internalDate).getTime();
-            const parsed = await simpleParser(message.source, { skipTextToHtml: true });
+            let parsed;
+            try { parsed = await simpleParser(message.source, { skipTextToHtml: true }); }
+            catch { diagnostics.parseErrors++; continue; }
+            diagnostics.examined++;
             const win = identifyRaffleWin({ sender, subject, receivedAt, text: parsed.text, html: parsed.html }, products);
-            if (!win) continue;
+            if (!win) { diagnostics.notSelection++; continue; }
+            diagnostics.selectionNotices++;
             const messageKey = message.envelope?.messageId || hash(sender, subject, parsed.text);
             const recipients = [...new Set((message.envelope?.to || []).map(item => emailAddress(item.address)).filter(Boolean))];
             const mailboxEmail = emailAddress(source.mailboxEmail);
@@ -228,7 +236,6 @@ export function createLinkedWinScanner({ store, getSources }) {
               accountId: source.accountId || null });
           }
         }
-        return wins;
       } finally {
         lock.release();
       }
@@ -245,7 +252,8 @@ export function createLinkedWinScanner({ store, getSources }) {
     const sources = await getSources();
     const { products } = await store.read();
     const result = { mailboxes: sources.length, scanned: 0, wins: 0, updated: 0, autoStocked: 0, failures: {},
-      failedInboxes: [], scannedAt: null };
+      failedInboxes: [], scannedAt: null,
+      diagnostics: { examined: 0, oversized: 0, parseErrors: 0, notSelection: 0, selectionNotices: 0, partialInboxes: 0 } };
     progress = { completed: 0, total: sources.length };
     let cursor = 0;
     async function worker() {
@@ -253,9 +261,9 @@ export function createLinkedWinScanner({ store, getSources }) {
         const index = cursor++;
         const source = sources[index];
         try {
-          let matches;
+          const matches = [];
           try {
-            matches = await scanSource(source, products);
+            await scanSource(source, products, matches, result.diagnostics);
             result.scanned++;
           } catch (failure) {
             const reason = mailboxFailureReason(failure);
@@ -264,7 +272,7 @@ export function createLinkedWinScanner({ store, getSources }) {
               label: source.label?.slice(0, 254) || (source.accountId ? "Linked customer inbox " : "Operator inbox ") + (index + 1),
               reason
             });
-            continue;
+            if (matches.length) result.diagnostics.partialInboxes++;
           }
           if (!matches.length) continue;
           const changes = await store.change(state => {

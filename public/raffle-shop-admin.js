@@ -187,6 +187,13 @@ function renderWinStatus() {
         lastResult.wins + " new wins · " + (lastResult.updated || 0) + " updated · " + (lastResult.autoStocked || 0) + " listed automatically · " +
         failures + " failed · " + easternDate(lastResult.scannedAt)
       : "Waiting for the first linked inbox scan.");
+  const diagnostics = lastResult?.diagnostics;
+  if (!running && diagnostics) {
+    $("win-scan-status").textContent += " · " + diagnostics.selectionNotices + " selection notices found · " + diagnostics.examined + " candidate emails checked";
+    if (diagnostics.oversized) $("win-scan-status").textContent += " · " + diagnostics.oversized + " oversized emails skipped";
+    if (diagnostics.parseErrors) $("win-scan-status").textContent += " · " + diagnostics.parseErrors + " unreadable emails skipped";
+    if (diagnostics.partialInboxes) $("win-scan-status").textContent += " · " + diagnostics.partialInboxes + " partial inbox results retained";
+  }
   $("scan-wins").disabled = running;
   const failedInboxes = running ? [] : lastResult?.failedInboxes || [];
   const failureLabels = {

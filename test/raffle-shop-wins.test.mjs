@@ -252,3 +252,37 @@ test("Admin groups matching raffle images but separates different variants and e
   assert.equal(conflicted.length, 2);
   assert.ok(conflicted.every(group => !group.product));
 });
+
+test("partial inbox failures retain previously read selection notices and report oversized messages", async () => {
+  const state = { products: [], wins: [], allocations: [] };
+  const receipt = new Date();
+  const envelope = { from: [{ address: "orders@target.com" }], subject: "You were selected in the drawing!",
+    messageId: "<partial-raffle-scan-test@target.com>" };
+  const client = () => Object.assign(new EventEmitter(), {
+    usable: true, async connect() {}, async logout() {},
+    async getMailboxLock() { return { release() {} }; },
+    async search() { return [1, 2, 3]; },
+    async fetchAll(ids) { assert.deepEqual(ids, [3, 2, 1]); return [
+      { uid: 3, internalDate: receipt, size: 350000 },
+      { uid: 2, internalDate: receipt, size: 2000000 },
+      { uid: 1, internalDate: receipt, size: 1000 }
+    ]; },
+    async *fetch(ids) {
+      assert.deepEqual(ids, [3, 1]);
+      yield { envelope, internalDate: receipt, source: Buffer.from("Content-Type: text/plain\r\n\r\nYou were selected in the drawing.") };
+      throw Object.assign(new Error("connection closed"), { code: "ETIMEDOUT" });
+    }
+  });
+  const scanner = createLinkedWinScanner({
+    store: { read: async () => state, change: async edit => edit(state) },
+    getSources: async () => [{ client }]
+  });
+  const result = await scanner.sync();
+  assert.equal(result.wins, 1);
+  assert.equal(state.wins.length, 1);
+  assert.equal(result.diagnostics.oversized, 1);
+  assert.equal(result.diagnostics.partialInboxes, 1);
+  assert.equal(result.diagnostics.selectionNotices, 1);
+  assert.equal(result.scanned, 0);
+  assert.equal(result.failedInboxes.length, 1);
+});
