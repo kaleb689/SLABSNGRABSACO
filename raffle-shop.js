@@ -135,6 +135,7 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
   async function deliver(order) {
     await Promise.all([
       alertOwner(order),
+      discord.assignVerifiedRole(order).catch(error => console.error("Raffle verified role assignment:", error.message)),
       discord.fulfill(order).catch(error => console.error("Raffle Shop private delivery failed:", error.name))
     ]);
   }
@@ -208,7 +209,8 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
       const { orders } = await store.read();
       for (const order of orders) {
         try {
-          if (order.status === "paid" && (!order.discordDeliveredAt || (order.ownerPurchaseAlert &&
+          if (order.status === "paid" && (!order.discordDeliveredAt || (order.totalCents > 0 && !order.verifiedRoleAssignedAt) ||
+              (order.ownerPurchaseAlert &&
               (!order.ownerPurchaseAlert.push || !order.ownerPurchaseAlert.discord)))) await deliver(order);
           if (["creating", "reserved"].includes(order.status) && order.stripeExpiresAt * 1000 <= now) {
             const settled = await reconcile(order.id, true);
