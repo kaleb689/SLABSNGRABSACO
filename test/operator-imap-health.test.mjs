@@ -13,6 +13,10 @@ test("owner IMAP validation permits only trusted secure provider presets",()=>{
  assert.equal(operatorImapProvider("owner@gmail.com"),"google");
  assert.equal(operatorImapProvider("owner@outlook.com"),"microsoft");
  assert.equal(operatorImapProvider("owner@yahoo.com"),"yahoo");
+ assert.equal(operatorImapProvider("owner@purelymail.com"),"purelymail");
+ assert.equal(operatorImapProvider("owner@company.com","purelymail"),"purelymail");
+ assert.equal(operatorImapProvider("owner@company.com","constructor"),null);
+ assert.deepEqual(OPERATOR_IMAP_HOSTS.purelymail,{host:"imap.purelymail.com",port:993,label:"Purelymail"});
  assert.equal(operatorImapProvider("owner@company.com"),null);
  assert.equal(operatorImapProvider("owner@company.com","google"),"google");
  assert.equal(operatorImapProvider("owner@gmail.com","https://attacker.test"),null);
@@ -24,7 +28,7 @@ test("owner IMAP validation permits only trusted secure provider presets",()=>{
  assert.equal(MAX_OPERATOR_IMAP_INBOXES,25);
  assert.throws(()=>validateOperatorImapEntry({email:"not-email",password:"123456"}),/valid inbox/);
  assert.throws(()=>validateOperatorImapEntry({email:"x@gmail.com",password:"123"}),/app password/);
- assert.throws(()=>validateOperatorImapEntry({email:"x@gmail.com",provider:"evil",password:"123456"}),/Choose Google/);
+ assert.throws(()=>validateOperatorImapEntry({email:"x@gmail.com",provider:"evil",password:"123456"}),/Choose an IMAP provider/);
  assert.deepEqual(validateOperatorImapEntry({email:"x@gmail.com",provider:"google",password:""},{existingPassword:true}),
    {email:"x@gmail.com",provider:"google",label:"",enabled:true});
 });
