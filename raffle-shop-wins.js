@@ -51,6 +51,15 @@ function targetProductLinks(html) {
   return matches;
 }
 
+function targetDrawingProduct(body, html) {
+  const section = body.match(/\b(?:product image|selected in the drawing[!\s🎉]*)\b([\s\S]{0,1000}?)\byou have until\b/iu)?.[1] || "";
+  const product = (section.match(/(?:pok[eé]mon (?:trading card game|tcg)|one piece (?:trading )?card game|magic: the gathering|disney lorcana|riftbound)\s*[:–-]?\s*[^\r\n]{2,150}/iu) || [])[0];
+  const image = String(html || "").slice(0, 200000).match(
+    /https:\/\/target\.scene7\.com\/is\/image\/Target\/(GUEST_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?=[?"'\s<>]|$)/i
+  )?.[1];
+  return { title: cleanProductTitle(product), imageUrl: image ? "https://target.scene7.com/is/image/Target/" + image : "" };
+}
+
 function cleanProductTitle(value) {
   return String(value || "").replace(/https?:\/\/\S+|[^\s@]+@[^\s@]+/gi, "").replace(/\s+/g, " ").trim().slice(0, 160);
 }
@@ -72,6 +81,9 @@ export function identifyRaffleWin({ subject, sender, text, html, receivedAt }, p
 
   const textKey = " " + normalize(header + " " + body) + " ";
   const links = retailer === "Target" ? targetProductLinks(html) : new Map();
+  const drawing = retailer === "Target" ? targetDrawingProduct(body, html) : {};
+  const drawingTitle = normalize(drawing.title).replace(/^(?:pokemon trading card game|pokémon trading card game|pokemon tcg|pokémon tcg) /, "");
+  const drawingTruncated = /(?:\.\.\.|…)\s*$/.test(drawing.title || "");
   const textSku = (body.match(/\b(?:SKU|TCIN|item number)\s*[:#]\s*([a-z0-9][a-z0-9._-]{2,63})\b/i) ||
     body.match(/\bhttps:\/\/(?:[a-z0-9-]+\.)*target\.com\/[^\s<>]*?\/-\/A-(\d{8,10})\b/i))?.[1]?.toUpperCase() || "";
   const sku = textSku || (links.size === 1 ? links.keys().next().value : "");
@@ -79,14 +91,18 @@ export function identifyRaffleWin({ subject, sender, text, html, receivedAt }, p
     if (normalize(product.retailer) !== normalize(retailer)) return false;
     const productSku = normalize(product.sku);
     const name = normalize(product.name);
+    const shortName = name.replace(/^(?:pokemon trading card game|pokémon trading card game|pokemon tcg|pokémon tcg) /, "");
+    if (drawing.imageUrl && String(product.imageUrl || "").split("?")[0] === drawing.imageUrl) return true;
+    if (!drawingTruncated && drawingTitle.length >= 12 && shortName === drawingTitle) return true;
     return (sku && productSku === normalize(sku)) ||
       (productSku.length >= 5 && textKey.includes(" " + productSku + " ")) ||
       (name.length >= 8 && textKey.includes(" " + name + " "));
   });
   const labeledProduct = body.match(/^\s*(?:product(?: name)?|item(?: name)?|selected item)\s*:\s*([^\r\n]{4,160})/im)?.[1];
-  const title = cleanProductTitle(labeledProduct || links.get(sku));
+  const title = cleanProductTitle(labeledProduct || links.get(sku) || drawing.title);
   return { retailer, productIds: candidates.map(row => row.id), sku,
     item: title || (candidates.length ? candidates.map(row => row.name).join(" / ").slice(0, 160) : ""),
+    ...(drawing.imageUrl ? { imageUrl: drawing.imageUrl } : {}),
     receivedAt, expiresAt: nextDayEasternExpiration(receivedAt) };
 }
 
@@ -201,9 +217,10 @@ export function createLinkedWinScanner({ store, getSources }) {
               const productIds = win.productIds.length ? win.productIds : existing.productIds;
               const item = existing.item || win.item;
               const sku = existing.sku || win.sku;
-              if (item !== existing.item || sku !== existing.sku ||
+              const imageUrl = existing.imageUrl || win.imageUrl;
+              if (item !== existing.item || sku !== existing.sku || imageUrl !== existing.imageUrl ||
                   JSON.stringify(productIds) !== JSON.stringify(existing.productIds)) {
-                Object.assign(existing, { item, sku, productIds });
+                Object.assign(existing, { item, sku, productIds, ...(imageUrl ? { imageUrl } : {}) });
                 updated++;
               }
             }

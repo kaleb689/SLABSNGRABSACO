@@ -4,6 +4,7 @@ const api = "/api/admin/raffle-shop";
 let state;
 let busy = false;
 let inventoryPage = 0;
+let productDraft;
 const notify = message => { $("message").textContent = message; };
 
 async function run(task) {
@@ -93,6 +94,7 @@ function catalogForm(form, table, item = {}) {
         body.endsAt = body.endsAt ? new Date(body.endsAt).getTime() : null;
       }
       await request(api + "/catalog/" + table + (editing ? "/" + item.id : ""), editing ? "PUT" : "POST", body);
+      if (table === "products" && !editing) productDraft = undefined;
       await load();
       notify("Saved " + body.name + ".");
     });
@@ -107,7 +109,7 @@ function catalogForm(form, table, item = {}) {
 }
 
 function renderCatalog(table, formId) {
-  catalogForm($(formId), table);
+  catalogForm($(formId), table, table === "products" ? productDraft : undefined);
   $(table).replaceChildren(...state[table].map(item => {
     const details = node("details");
     const detail = table === "products" ? " · " + item.sku + " · " + money(item.priceCents) :
@@ -179,6 +181,21 @@ function renderWinStatus() {
     node("li", inbox.label + " · " + (failureLabels[inbox.reason] || "Mailbox scan failed"))));
 }
 
+function startWinProduct(win) {
+  productDraft = {
+    name: (win.item || "").replace(/(?:\.\.\.|…)\s*$/, ""),
+    sku: win.sku, retailer: win.retailer, imageUrl: win.imageUrl
+  };
+  if (!state.categories.length) {
+    $("category-form").elements.name.focus();
+    notify("Add a category first, then finish the prefilled product under Products & pricing.");
+    return;
+  }
+  catalogForm($("product-form"), "products", productDraft);
+  $("product-form").elements.name.focus();
+  notify("Confirm the full item name and SKU, then enter its shop price and shipping details.");
+}
+
 function renderWins() {
   renderWinStatus();
   const drafts = new Map(Array.from($("raffle-wins").querySelectorAll("form[data-win-id]"), form => [
@@ -189,11 +206,28 @@ function renderWins() {
     card.append(node("h3", win.item || win.sku || "Product needs review"),
       node("p", win.retailer + " · " + win.source + " · Received " + easternDate(win.receivedAt)),
       node("p", win.review ? win.review.status : "Inventory expires " + easternDate(win.expiresAt)));
+    if (win.imageUrl) {
+      const image = node("img");
+      image.src = win.imageUrl;
+      image.alt = "Product pictured in Target email";
+      image.width = 120;
+      image.loading = "lazy";
+      card.append(image);
+    }
     if (!win.item && !win.sku) card.append(node("p", "The scanner could not identify a product name or SKU in this win email."));
     if (win.review || Date.parse(win.expiresAt) <= Date.now()) return card;
     const products = state.products.filter(product => product.retailer.localeCompare(win.retailer, undefined, { sensitivity: "base" }) === 0);
     const match = products.find(product => win.productIds.length === 1 && win.productIds[0] === product.id)
       || products.find(product => product.sku === win.sku);
+    const dismiss = action("Dismiss", () => void run(async () => {
+      await request(api + "/wins/" + win.id + "/review", "POST", { dismiss: true });
+      await load();
+    }));
+    if (!products.length) {
+      card.append(node("p", "Add a shop product with its SKU and price to make this win available for inventory review."),
+        action("Create shop product", () => startWinProduct(win)), dismiss);
+      return card;
+    }
     const form = node("form", undefined, "shop-form");
     form.dataset.winId = win.id;
     const draft = drafts.get(win.id);
@@ -214,10 +248,7 @@ function renderWins() {
       await load();
       notify("Win added to shop inventory.");
     });
-    card.append(form, action("Dismiss", () => void run(async () => {
-      await request(api + "/wins/" + win.id + "/review", "POST", { dismiss: true });
-      await load();
-    })));
+    card.append(form, ...(!match ? [action("Create shop product", () => startWinProduct(win))] : []), dismiss);
     return card;
   }));
   if (!state.wins.length) $("raffle-wins").append(node("p", "No recognized wins yet."));
