@@ -368,10 +368,20 @@ test("confirmed purchases alert Admin push and the server owner once without sha
     }
   });
   const notifications = [];
+  const assignedRoles = [];
+  const roleId = "999999999999999999";
   await service.discord.provision({
     ownerId, guildId: "444444444444444444", appId: "555555555555555555",
     channels: [{ type: 0, name: "raffle-shop", id: "666666666666666666" }],
     async api(route, method, body) {
+      if (route === "/guilds/444444444444444444/roles") {
+        if (!method) return [];
+        assert.equal(method, "POST");
+        assert.equal(body.name, "VERIFIED RAFFLES");
+        assert.equal(body.permissions, "0");
+        return { id: roleId, ...body };
+      }
+      if (route.includes("/members/") && method === "PUT") assignedRoles.push(route);
       if (route === "/users/@me/channels") return { id: body.recipient_id === ownerId ? "owner-dm" : "buyer-dm" };
       if (route === "/channels/owner-dm/messages" && method === "POST") notifications.push(body);
       return { id: "777777777777777777" };
@@ -382,15 +392,17 @@ test("confirmed purchases alert Admin push and the server owner once without sha
   assert.equal(created.status, 200);
   assert.equal(pushes.length, 0);
   assert.equal(notifications.length, 0);
+  assert.deepEqual(assignedRoles, []);
   const session = [...sessions.values()][0];
   const event = { type: "checkout.session.completed", data: { object: {
     ...session, status: "complete", payment_status: "paid", url: null
   } } };
   await Promise.all([service.onStripeEvent(event), service.onStripeEvent(event)]);
-  for (let i = 0; i < 30 && (!pushes.length || !notifications.length); i++) await new Promise(resolve => setTimeout(resolve, 5));
+  for (let i = 0; i < 30 && (!pushes.length || !notifications.length || !assignedRoles.length); i++) await new Promise(resolve => setTimeout(resolve, 5));
   await service.sweep();
   assert.equal(pushes.length, 1);
   assert.equal(notifications.length, 1);
+  assert.deepEqual(assignedRoles, ["/guilds/444444444444444444/members/" + accounts[0].discordUserId + "/roles/" + roleId]);
   assert.equal(pushes[0].category, "newOrders");
   assert.equal(pushes[0].url, "/raffle-shop-admin.html#orders");
   assert.match(notifications[0].content, /New Raffle Shop purchase/);

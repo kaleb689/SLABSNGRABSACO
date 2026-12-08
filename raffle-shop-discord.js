@@ -76,10 +76,14 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
   const views = new Map();
   const dmInFlight = new Set();
   let removalsInFlight = false;
+  let roleProvisioning;
+  let roleRetryAt = 0;
+  const roleAssignments = new Set();
   const shopUrl = baseUrl + "/target-raffle-club.html";
   const status = () => discord ? {
     ready: true, guildId: discord.guildId, channelId: discord.channelId,
-    ...(discord.controlsChannelId ? { controlsChannelId: discord.controlsChannelId } : {})
+    ...(discord.controlsChannelId ? { controlsChannelId: discord.controlsChannelId } : {}),
+    ...(discord.verifiedRoleId ? { verifiedRoleId: discord.verifiedRoleId } : {})
   } : { ready: false };
   function newView(userId) {
     const now = Date.now();
@@ -110,7 +114,9 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
     };
     await savePanel(context.api, channel.id, "panel", "raffle-shop-panel", payload);
     discord = { ...context, channelId: channel.id,
-      controlsChannelId: discord?.guildId === context.guildId ? discord.controlsChannelId : undefined };
+      controlsChannelId: discord?.guildId === context.guildId ? discord.controlsChannelId : undefined,
+      verifiedRoleId: discord?.guildId === context.guildId ? discord.verifiedRoleId : undefined };
+    void ensureVerifiedRole().catch(error => console.error("Raffle verified role provisioning:", error.message));
     return true;
   }
 
@@ -324,6 +330,58 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
     }
   }
 
+  async function ensureVerifiedRole() {
+    if (!discord || discord.verifiedRoleId || Date.now() < roleRetryAt) return discord?.verifiedRoleId;
+    if (!roleProvisioning) {
+      const context = discord;
+      roleProvisioning = (async () => {
+        const name = "VERIFIED RAFFLES";
+        const roles = await context.api("/guilds/" + context.guildId + "/roles");
+        const matching = roles.filter(role => String(role.name).toUpperCase() === name);
+        if (matching.length > 1) throw new Error("Multiple VERIFIED RAFFLES roles exist.");
+        let role = matching[0];
+        if (role && (role.managed || String(role.permissions) !== "0")) {
+          throw new Error("The existing VERIFIED RAFFLES role has permissions or is managed.");
+        }
+        if (!role) role = await context.api("/guilds/" + context.guildId + "/roles", "POST", {
+          name, permissions: "0", mentionable: false, hoist: false
+        });
+        else if (role.name !== name) role = await context.api("/guilds/" + context.guildId + "/roles/" + role.id, "PATCH", { name });
+        if (!snowflake(role?.id) || role.name !== name || role.managed || String(role.permissions) !== "0") {
+          throw new Error("Discord did not confirm the unprivileged VERIFIED RAFFLES role.");
+        }
+        context.verifiedRoleId = role.id;
+        console.log("Raffle verified role ready:", role.id);
+        return role.id;
+      })().catch(error => {
+        roleRetryAt = Date.now() + 60000;
+        throw error;
+      }).finally(() => { roleProvisioning = undefined; });
+    }
+    return roleProvisioning;
+  }
+
+  async function assignVerifiedRole(order) {
+    if (!discord || order.status !== "paid" || order.totalCents <= 0 || order.verifiedRoleAssignedAt ||
+        roleAssignments.has(order.id)) return;
+    roleAssignments.add(order.id);
+    try {
+      const account = await findAccount(order.discordUserId);
+      if (!account || String(account.id) !== order.accountId) return;
+      const roleId = await ensureVerifiedRole();
+      if (!roleId) return;
+      await discord.api("/guilds/" + discord.guildId + "/members/" + order.discordUserId + "/roles/" + roleId, "PUT");
+      await store.change(state => {
+        const current = state.orders.find(item => item.id === order.id && item.status === "paid");
+        if (!current || current.verifiedRoleAssignedAt) return;
+        current.verifiedRoleAssignedAt = Date.now();
+        return true;
+      });
+    } finally {
+      roleAssignments.delete(order.id);
+    }
+  }
+
   async function fulfill(order) {
     if (!discord || order.discordDeliveredAt || dmInFlight.has(order.id)) return;
     dmInFlight.add(order.id);
@@ -367,5 +425,5 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
       dmInFlight.delete(order.id);
     }
   }
-  return { provision, provisionControls, handle, fulfill, notifyOwnerPaid, notifyRemovedStock, status };
+  return { provision, provisionControls, handle, fulfill, assignVerifiedRole, notifyOwnerPaid, notifyRemovedStock, status };
 }
