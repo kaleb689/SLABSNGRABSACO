@@ -69,6 +69,10 @@ const win = /\b(?:(?:you(?:\s+have|'ve)?\s+(?:were\s+|been\s+)?)(?:won|selected|
 const loss = /\b(?:not (?:been )?(?:selected|chosen)|did(?: not|n't) win|not a winner|better luck|was(?: not|n't) selected|did(?: not|n't) get selected)\b/i;
 const normalize = text => String(text || "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 const hash = (...fields) => createHash("sha256").update(JSON.stringify(fields)).digest("hex");
+const emailAddress = value => {
+  const address = String(value || "").trim().toLowerCase();
+  return /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(address) && address.length <= 254 ? address : "";
+};
 
 export function identifyRaffleWin({ subject, sender, text, html, receivedAt }, products) {
   const domain = String(sender || "").split("@").at(-1)?.toLowerCase() || "";
@@ -127,9 +131,18 @@ export function approveRaffleWin(state, id, input, now = Date.now()) {
   const product = state.products.find(row => row.id === input.productId);
   if (!product) throw new ShopError("Select a shop product.");
   if (normalize(product.retailer) !== normalize(win.retailer)) throw new ShopError("Select a product from the win’s retailer.");
+  if (win.sku && product.sku !== win.sku) throw new ShopError("The selected product SKU does not match this win email.", 409);
+  if (!win.sku && win.productIds?.length === 1 && win.productIds[0] !== product.id) {
+    throw new ShopError("The selected product does not match this win email.", 409);
+  }
+  const needsVerifiedSku = !win.sku && win.productIds?.length !== 1;
+  if (needsVerifiedSku && String(input.verifiedSku || "").trim().toUpperCase() !== product.sku) {
+    throw new ShopError("Verify the exact SKU from this win email or its public item page before adding stock.", 409);
+  }
   const allocation = importShopAllocation(state, { source: "linked-imap", sourceId: win.id,
     sku: product.sku, quantity: input.quantity, receivedAt: win.receivedAt }, now);
   if (!allocation) throw new ShopError("This inventory was already imported.", 409);
+  if (needsVerifiedSku) win.verifiedSku = product.sku;
   if (!product.productUrl && win.productUrl && product.sku === win.sku) product.productUrl = win.productUrl;
   win.review = { status: "stocked", at: now, productId: product.id, quantity: allocation.added };
   return win.review;
@@ -168,7 +181,13 @@ export function createLinkedWinScanner({ store, getSources }) {
             const win = identifyRaffleWin({ sender, subject, receivedAt, text: parsed.text, html: parsed.html }, products);
             if (!win) continue;
             const messageKey = message.envelope?.messageId || hash(sender, subject, parsed.text);
-            wins.push({ ...win, id: hash(source.accountId || "operator", messageKey),
+            const recipients = [...new Set((message.envelope?.to || []).map(item => emailAddress(item.address)).filter(Boolean))];
+            const mailboxEmail = emailAddress(source.mailboxEmail);
+            const recipientEmail = recipients.length === 1 ? recipients[0] : "";
+            const legacyId = hash(source.accountId || "operator", messageKey);
+            const emailKey = recipientEmail || mailboxEmail;
+            const messageIdentity = emailKey ? hash("raffle-win-email", emailKey, messageKey) : legacyId;
+            wins.push({ ...win, id: messageIdentity, legacyId, messageIdentity, mailboxEmail, recipientEmail,
               accountId: source.accountId || null });
           }
         }
@@ -213,16 +232,25 @@ export function createLinkedWinScanner({ store, getSources }) {
           if (!matches.length) continue;
           const changes = await store.change(state => {
             state.wins ||= [];
-            const known = new Map(state.wins.map(win => [win.id, win]));
+            const byId = new Map(state.wins.map(win => [win.id, win]));
+            const byMessage = new Map(state.wins.filter(win => win.messageIdentity).map(win => [win.messageIdentity, win]));
             let added = 0, updated = 0;
             for (const win of matches) {
-              const existing = known.get(win.id);
+              const legacy = byId.get(win.legacyId);
+              const existing = byMessage.get(win.messageIdentity) || (legacy?.messageIdentity ? null : legacy);
               if (!existing) {
-                known.set(win.id, win);
-                state.wins.push(win);
+                const { legacyId: _legacyId, ...record } = win;
+                byId.set(record.id, record);
+                byMessage.set(record.messageIdentity, record);
+                state.wins.push(record);
                 added++;
                 continue;
               }
+              // Preserve the original ID for inventory units already tied to this notice.
+              byMessage.set(win.messageIdentity, existing);
+              if (win.sku && existing.sku && win.sku !== existing.sku) continue;
+              const mailboxEmail = existing.mailboxEmail || win.mailboxEmail;
+              const recipientEmail = existing.recipientEmail || win.recipientEmail;
               const productIds = win.productIds.length ? win.productIds : existing.productIds;
               const item = existing.item || win.item;
               const sku = existing.sku || win.sku;
@@ -232,9 +260,10 @@ export function createLinkedWinScanner({ store, getSources }) {
                 state.products.find(product => product.id === existing.review.productId && product.sku === sku &&
                   normalize(product.retailer) === normalize(existing.retailer) && !product.productUrl);
               if (stockedProduct) stockedProduct.productUrl = productUrl;
-              if (stockedProduct || item !== existing.item || sku !== existing.sku || imageUrl !== existing.imageUrl || productUrl !== existing.productUrl ||
+              if (stockedProduct || existing.messageIdentity !== win.messageIdentity ||
+                  mailboxEmail !== existing.mailboxEmail || recipientEmail !== existing.recipientEmail || item !== existing.item || sku !== existing.sku || imageUrl !== existing.imageUrl || productUrl !== existing.productUrl ||
                   JSON.stringify(productIds) !== JSON.stringify(existing.productIds)) {
-                Object.assign(existing, { item, sku, productIds, ...(imageUrl ? { imageUrl } : {}), ...(productUrl ? { productUrl } : {}) });
+                Object.assign(existing, { messageIdentity: win.messageIdentity, mailboxEmail, recipientEmail, item, sku, productIds, ...(imageUrl ? { imageUrl } : {}), ...(productUrl ? { productUrl } : {}) });
                 updated++;
               }
             }

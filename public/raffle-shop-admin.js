@@ -135,7 +135,7 @@ function renderInventory() {
   $("inventory").replaceChildren(...all.slice(inventoryPage * perPage, (inventoryPage + 1) * perPage).map(item => {
     const card = node("article", undefined, "queue-item");
     const product = products.get(item.productId);
-    card.append(node("strong", (product?.sku || item.productId) + " · " + item.status),
+    card.append(node("strong", (product?.sku || item.productId) + " · " + (item.status === "review" ? "SKU review required" : item.status)),
       node("p", item.source + " · " + item.sourceId + " · Expires " + easternDate(item.expiresAt)));
     if (item.status === "available" || item.status === "removed" && Date.parse(item.expiresAt) > Date.now()) {
       card.append(action(item.status === "available" ? "Remove unit" : "Restore unit", () => void run(async () => {
@@ -197,6 +197,12 @@ function startWinProduct(win) {
   notify("Confirm the full item name and SKU, then enter its shop price and shipping details.");
 }
 
+function winEmailLabel(win) {
+  if (!win.recipientEmail) return win.mailboxEmail ? "Scanned inbox " + win.mailboxEmail : "Email source awaiting rescan";
+  if (!win.mailboxEmail || win.recipientEmail === win.mailboxEmail) return "Win email " + win.recipientEmail;
+  return "Win email " + win.recipientEmail + " · scanned in " + win.mailboxEmail;
+}
+
 function renderWins() {
   renderWinStatus();
   const drafts = new Map(Array.from($("raffle-wins").querySelectorAll("form[data-win-id]"), form => [
@@ -206,6 +212,7 @@ function renderWins() {
     const card = node("article", undefined, "queue-item");
     card.append(node("h3", win.item || win.sku || "Product needs review"),
       node("p", win.retailer + " · " + win.source + " · Received " + easternDate(win.receivedAt)),
+      node("p", winEmailLabel(win)),
       node("p", win.review ? win.review.status : "Inventory expires " + easternDate(win.expiresAt)));
     if (win.imageUrl) {
       const image = node("img");
@@ -219,34 +226,38 @@ function renderWins() {
     if (!win.item && !win.sku) card.append(node("p", "The scanner could not identify a product name or SKU in this win email."));
     if (win.review || Date.parse(win.expiresAt) <= Date.now()) return card;
     const products = state.products.filter(product => product.retailer.localeCompare(win.retailer, undefined, { sensitivity: "base" }) === 0);
-    const match = products.find(product => win.productIds.length === 1 && win.productIds[0] === product.id)
-      || products.find(product => product.sku === win.sku);
+    const match = win.sku ? products.find(product => product.sku === win.sku)
+      : products.find(product => win.productIds.length === 1 && win.productIds[0] === product.id);
+    const choices = win.sku || win.productIds?.length === 1 ? (match ? [match] : []) : products;
     const dismiss = action("Dismiss", () => void run(async () => {
       await request(api + "/wins/" + win.id + "/review", "POST", { dismiss: true });
       await load();
     }));
-    if (!products.length) {
-      card.append(node("p", "Add a shop product with its SKU and price to make this win available for inventory review."),
+    if (!choices.length) {
+      card.append(node("p", "Add the matching shop product and price to make this win available for inventory review."),
         action("Create shop product", () => startWinProduct(win)), dismiss);
       return card;
     }
     const form = node("form", undefined, "shop-form");
     form.dataset.winId = win.id;
     const draft = drafts.get(win.id);
-    const productField = control(form, "Shop product", "productId", { options: [["", "Select product"], ...products.map(product =>
+    const productField = control(form, "Shop product", "productId", { options: [["", "Select product"], ...choices.map(product =>
       [product.id, product.name + " · " + money(product.priceCents)])], value: match?.id || "" });
     if (draft && draft.product.value !== draft.product.dataset.initialValue &&
-        (draft.product.value === "" || products.some(product => product.id === draft.product.value))) {
+        (draft.product.value === "" || choices.some(product => product.id === draft.product.value))) {
       productField.value = draft.product.value;
     }
     const initialMatch = match?.id || "";
     productField.dataset.initialValue = initialMatch;
+    if (!win.sku && win.productIds?.length !== 1) {
+      control(form, "Verify exact SKU from the win email or item page", "verifiedSku", { maxlength: 64 });
+    }
     control(form, "Authorized units", "quantity", { type: "number", min: 1, max: 1000, step: 1, value: draft?.quantity.value ?? 1 });
     control(form, "I have permission to sell this stock", "authorized", { type: "checkbox",
       value: draft?.authorized.checked && draft.product.value === productField.value });
     submit(form, "Add to inventory", async fields => {
       await request(api + "/wins/" + win.id + "/review", "POST", { productId: fields.get("productId"),
-        quantity: Number(fields.get("quantity")), authorized: fields.has("authorized") });
+        quantity: Number(fields.get("quantity")), verifiedSku: fields.get("verifiedSku"), authorized: fields.has("authorized") });
       await load();
       notify("Win added to shop inventory.");
     });
@@ -292,6 +303,21 @@ async function load() {
     const card = node("article", undefined, "queue-item");
     card.append(node("strong", order.id.slice(0, 8) + " · " + order.status + " · " + money(order.totalCents)),
       node("p", easternDate(order.createdAt) + " · " + order.lines.map(line => line.quantity + "× " + line.name).join(" · ")));
+    if (order.emailSources?.length) {
+      const details = node("details");
+      details.append(node("summary", "Source emails by product"));
+      for (const line of order.emailSources) {
+        details.append(node("strong", line.name + " · " + line.sku));
+        const sources = node("ul");
+        for (const source of line.sources) {
+          sources.append(node("li", source.quantity + "× · " + winEmailLabel(source) +
+            (source.receivedAt ? " · Received " + easternDate(source.receivedAt) : "") +
+            (source.detectedSku && source.detectedSku !== line.sku ? " · Source SKU differs: " + source.detectedSku : "")));
+        }
+        details.append(sources);
+      }
+      card.append(details);
+    }
     if (order.status === "paid") card.append(node("p", order.discordDeliveredAt
       ? "Private Discord confirmation sent " + easternDate(order.discordDeliveredAt) : "Private Discord confirmation pending"));
     if (order.stripeSessionId && order.status === "paid") {

@@ -8,7 +8,7 @@ import express from "express";
 import { registerRaffleShop } from "../raffle-shop.js";
 import { nextDayEasternExpiration } from "../raffle-shop-expiration.js";
 import { readAllocationManifest } from "../raffle-shop-imap.js";
-import { importShopAllocation, shopCatalog } from "../raffle-shop-store.js";
+import { createShopStore, importShopAllocation, shopCatalog } from "../raffle-shop-store.js";
 
 const linkedAt = "2026-10-01T00:00:00.000Z";
 const accounts = [
@@ -103,7 +103,7 @@ async function setup(t) {
     categoryId: category.id, priceCents: 500, retailer: "Target",
     shipping: "Pre-order: ships once received", imageUrl: "https://example.test/product.png" })).data;
   assert.equal((await admin("/inventory", "POST", { sku: product.sku, quantity: 1 })).status, 200);
-  return { service, http, admin, customer, category, product, sessions, options,
+  return { store: createShopStore(dataDir), service, http, admin, customer, category, product, sessions, options,
     createCalls: () => createCalls, setCreateFailure: value => { failCreate = value; } };
 }
 
@@ -196,4 +196,46 @@ test("failed Stripe creation can be retried and canceled without losing inventor
   assert.equal((await admin()).data.allocations[0].status, "available");
   assert.equal((await admin("/inventory/" + allocation.id, "PATCH", { status: "removed" })).status, 200);
   assert.equal((await admin("/inventory/" + allocation.id, "PATCH", { status: "available" })).status, 200);
+});
+
+test("checkout keeps Heavy Hitters and UPC purchases tied to their own win emails", async t => {
+  const { store, admin, customer, service, sessions, category, product: upc } = await setup(t);
+  const heavy = (await admin("/catalog/products", "POST", { name: "Unova Heavy Hitters", active: true, sku: "1013645543",
+    categoryId: category.id, priceCents: 500, retailer: "Target", shipping: "Pre-order" })).data;
+  const receivedAt = Date.now() - 1000;
+  await store.change(state => {
+    state.allocations[0].status = "removed";
+    state.wins = [
+      { id: "upc-win", retailer: "Target", sku: upc.sku, productIds: [upc.id], receivedAt,
+        expiresAt: nextDayEasternExpiration(receivedAt), recipientEmail: "upc-inbox@example.test" },
+      { id: "heavy-win", retailer: "Target", sku: heavy.sku, productIds: [heavy.id], receivedAt,
+        expiresAt: nextDayEasternExpiration(receivedAt), recipientEmail: "heavy-inbox@example.test" }
+    ];
+    return true;
+  });
+  const approve = (win, productId) => admin("/wins/" + win + "/review", "POST",
+    { productId, quantity: 1, authorized: true });
+  assert.equal((await approve("upc-win", heavy.id)).status, 409);
+  assert.equal((await approve("heavy-win", upc.id)).status, 409);
+  assert.equal((await approve("upc-win", upc.id)).status, 200);
+  assert.equal((await approve("heavy-win", heavy.id)).status, 200);
+  await store.change(state => {
+    importShopAllocation(state, { source: "linked-imap", sourceId: "legacy-bad-match", sku: heavy.sku, receivedAt, quantity: 1 });
+    state.wins.push({ id: "legacy-bad-match", sku: upc.sku, retailer: "Target", receivedAt,
+      review: { status: "stocked", productId: heavy.id } });
+    return true;
+  });
+  assert.equal((await admin()).data.allocations.find(unit => unit.sourceId === "legacy-bad-match").status, "review");
+  await customer("buyer", "/cart", "PUT", { productId: heavy.id, quantity: 1 });
+  const purchase = await customer("buyer", "/checkout", "POST", { requestId: "purchase-heavy", totalCents: 500 });
+  assert.equal(purchase.status, 200);
+  const session = [...sessions.values()][0];
+  await service.onStripeEvent({ type: "checkout.session.completed", data: { object: {
+    ...session, status: "complete", payment_status: "paid", url: null
+  } } });
+  const snapshot = (await admin()).data;
+  assert.equal(snapshot.orders[0].emailSources[0].sources[0].recipientEmail, "heavy-inbox@example.test");
+  assert.equal(snapshot.orders[0].emailSources[0].sku, heavy.sku);
+  assert.equal(snapshot.allocations.find(unit => unit.sourceId === "upc-win").status, "available");
+  assert.doesNotMatch(JSON.stringify((await customer("buyer")).data.orders), /inbox@example/);
 });
