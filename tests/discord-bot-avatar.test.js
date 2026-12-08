@@ -7,7 +7,7 @@ import {applyApprovedDiscordBotAvatar} from "../discord-bot-avatar.js";
 
 const ID="1532179373292257291";
 
-test("approved robot image updates only the actual Discord bot avatar once",async t=>{
+test("regular channel logo updates only the actual Discord bot avatar once",async t=>{
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),"sng-avatar-"));
   t.after(()=>fs.rm(dir,{recursive:true,force:true}));
   const requests=[];
