@@ -277,11 +277,17 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
     return publicShopOrder(settled);
   }));
 
-  const recentWins = state => (state.wins || []).filter(win => win.selectionNotice).sort((a, b) => b.receivedAt - a.receivedAt).slice(0, 200)
+  const recentWins = state => {
+    const sorted = (state.wins || []).filter(win => win.selectionNotice).sort((a,b) => b.receivedAt - a.receivedAt);
+    const now = Date.now();
+    const pending = sorted.filter(win => !win.review && Date.parse(win.expiresAt) > now);
+    const ids = new Set(pending.map(win => win.id));
+    return [...pending, ...sorted.filter(win => !ids.has(win.id)).slice(0, 200)]
     .map(({ accountId, messageIdentity, fulfillmentPhrase, ...win }) => ({
       ...win, fulfillmentConfigured: Boolean(winPhraseEnvelope(state, { ...win, fulfillmentPhrase })),
       source: accountId ? "Linked customer mailbox" : "Operator mailbox"
     }));
+  };
   app.get(admin + "/wins/status", requireAdmin, route(async req => {
     const linkedMailbox = winScanner.status();
     return { linkedMailbox, ...(String(linkedMailbox.revision) !== req.query.revision
@@ -420,7 +426,7 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
     const runSweep = () => void sweep().catch(error => console.error("Raffle Shop sweep failed:", error.name));
     const runSync = () => void mailbox.sync().catch(error => console.error("Raffle Shop IMAP:", error.message));
     setInterval(runSweep, 60000).unref();
-    setInterval(() => void discord.notifyRemovedStock(), 60000).unref();
+    setInterval(() => { void discord.notifyRemovedStock(); void discord.publishStockAlerts(); }, 60000).unref();
     const runWinScan = () => void winScanner.sync().catch(error => console.error("Raffle Shop linked scan failed:", error.name));
     setTimeout(runWinScan, 30000).unref();
     setInterval(runWinScan, 300000).unref();

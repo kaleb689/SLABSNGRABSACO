@@ -377,7 +377,7 @@ test("confirmed purchases alert Admin push and the server owner once without sha
       if (route === "/guilds/444444444444444444/roles") {
         if (!method) return [];
         assert.equal(method, "POST");
-        assert.equal(body.name, "VERIFIED RAFFLES");
+        assert.equal(body.name, "Raffle Club");
         assert.equal(body.permissions, "0");
         return { id: roleId, ...body };
       }

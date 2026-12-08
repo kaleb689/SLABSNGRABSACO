@@ -76,6 +76,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
   const views = new Map();
   const dmInFlight = new Set();
   let removalsInFlight = false;
+  let stockAlertInFlight = false;
   let roleProvisioning;
   let roleRetryAt = 0;
   const roleAssignments = new Set();
@@ -83,6 +84,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
   const status = () => discord ? {
     ready: true, guildId: discord.guildId, channelId: discord.channelId,
     ...(discord.controlsChannelId ? { controlsChannelId: discord.controlsChannelId } : {}),
+    ...(discord.stockChannelId ? { stockChannelId: discord.stockChannelId } : {}),
     ...(discord.verifiedRoleId ? { verifiedRoleId: discord.verifiedRoleId } : {})
   } : { ready: false };
   function newView(userId) {
@@ -94,9 +96,9 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
     return view;
   }
   async function provision(context) {
-    const name = "raffle-shop";
+    const name = "🎯│raffle-shop";
     const configuredId = process.env.RAFFLE_SHOP_DISCORD_CHANNEL_ID;
-    let channel = context.channels.find(ch => ch.type === 0 && (configuredId ? ch.id === configuredId : ch.name === name));
+    let channel = context.channels.find(ch => ch.type === 0 && (configuredId ? ch.id === configuredId : String(ch.name || "").split(/[|│┃┊｜]/).pop().toLowerCase().replace(/[^a-z0-9]/g, "") === "raffleshop"));
     if (configuredId && !channel) throw Error("Configured raffle shop channel was not found in the guild.");
     if (!channel) channel = await context.api("/guilds/" + context.guildId + "/channels", "POST", {
       name, type: 0, topic: "Browse available products and pay securely through SLABSNGRABSACO.",
@@ -115,9 +117,79 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
     await savePanel(context.api, channel.id, "panel", "raffle-shop-panel", payload);
     discord = { ...context, channelId: channel.id,
       controlsChannelId: discord?.guildId === context.guildId ? discord.controlsChannelId : undefined,
+      stockChannelId: discord?.guildId === context.guildId ? discord.stockChannelId : undefined,
+      stockRoleId: discord?.guildId === context.guildId ? discord.stockRoleId : undefined,
       verifiedRoleId: discord?.guildId === context.guildId ? discord.verifiedRoleId : undefined };
     void ensureVerifiedRole().catch(error => console.error("Raffle verified role provisioning:", error.message));
     return true;
+  }
+
+
+  async function configureStockAlerts(channelId) {
+    if (!discord || !snowflake(channelId)) throw new Error("Raffle stock alerts channel is not ready.");
+    const { api, guildId } = discord;
+    const name = "Raffle Stock Alerts";
+    const roles = await api("/guilds/" + guildId + "/roles");
+    const matching = roles.filter(role => String(role.name).toLowerCase() === name.toLowerCase());
+    if (matching.length > 1) throw new Error("Duplicate Raffle Stock Alerts roles.");
+    let role = matching[0];
+    if (role && (role.managed || String(role.permissions) !== "0")) throw new Error("Stock alert role must be unprivileged.");
+    if (!role) role = await api("/guilds/" + guildId + "/roles", "POST", {
+      name, permissions: "0", mentionable: false, hoist: false
+    });
+    if (!snowflake(role?.id) || role.managed || String(role.permissions) !== "0") throw new Error("Stock alert role setup failed.");
+    discord.stockChannelId = channelId;
+    discord.stockRoleId = role.id;
+    void publishStockAlerts();
+  }
+
+  async function publishStockAlerts() {
+    if (!discord?.stockChannelId || !discord.stockRoleId || stockAlertInFlight) return;
+    stockAlertInFlight = true;
+    try {
+      const context = discord;
+      const pending = await store.change(state => {
+        const products = shopCatalog(state).products.map(product => ({
+          id: product.id, name: product.name, available: product.available,
+          unitCents: product.unitCents, expiresAt: product.expiresAt
+        })).sort((a,b) => a.id.localeCompare(b.id));
+        const digest = createHash("sha256").update(JSON.stringify(products)).digest("hex");
+        const prior = state.stockAlert;
+        if (prior?.pending && prior.channelId === context.stockChannelId) return prior.pending;
+        if (prior?.digest === digest && prior.channelId === context.stockChannelId) return;
+        const event = { digest, products, id: randomUUID(), initial: prior?.channelId !== context.stockChannelId };
+        state.stockAlert = { channelId: context.stockChannelId, digest: prior?.digest, pending: event };
+        return event;
+      });
+      if (!pending) return;
+      const total = pending.products.reduce((sum, item) => sum + item.available, 0);
+      const details = pending.products.slice(0, 15).map(product =>
+        "**" + product.available + "×** " + safe(product.name.slice(0, 130)) + " — **" + money(product.unitCents) +
+        "**\nExpires " + timestamp(product.expiresAt)).join("\n\n");
+      const ping = !pending.initial;
+      await context.api("/channels/" + context.stockChannelId + "/messages", "POST", {
+        content: ping ? "<@&" + context.stockRoleId + ">" : "",
+        embeds: [{ title: "📦 Raffle stock update · " + total + " available", color: 0xf4a940,
+          description: (details || "No items are currently in stock.") +
+            (pending.products.length > 15 ? "\n\n+" + (pending.products.length - 15) + " more products in the shop." : ""),
+          footer: { text: "Availability at time of posting · check Raffle Shop for current stock" },
+          timestamp: new Date().toISOString() }],
+        components: [row({ type: 2, style: 5, label: "Shop now", emoji: { name: "🛍️" },
+          url: "https://discord.com/channels/" + context.guildId + "/" + context.channelId },
+          button("🔔 Stock alerts on / off", "stock-toggle"))],
+        allowed_mentions: { parse: [], roles: ping ? [context.stockRoleId] : [] },
+        nonce: pending.id.replaceAll("-", "").slice(0, 24), enforce_nonce: true
+      });
+      await store.change(state => {
+        if (state.stockAlert?.pending?.id !== pending.id) return;
+        state.stockAlert = { channelId: context.stockChannelId, digest: pending.digest };
+        return true;
+      });
+    } catch (error) {
+      console.error("Raffle stock update:", error.message);
+    } finally {
+      stockAlertInFlight = false;
+    }
   }
 
   async function savePanel(api, channelId, key, nonce, payload) {
@@ -174,7 +246,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
   }
   async function handle(d) {
     if (!discord || d.guild_id !== discord.guildId ||
-        (d.channel_id !== discord.channelId && d.channel_id !== discord.controlsChannelId)) return false;
+        (d.channel_id !== discord.channelId && d.channel_id !== discord.controlsChannelId && d.channel_id !== discord.stockChannelId)) return false;
     const userId = String(d.member?.user?.id || "");
     if (!snowflake(userId)) return false;
     const [, action, viewId, productId] = String(d.data.custom_id).split(":");
@@ -192,6 +264,17 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
       components: [row({ type: 4, style: 1, custom_id: "value", label, max_length: max, required: true })]
     });
     try {
+      if (action === "stock-toggle") {
+        if (d.channel_id !== discord.stockChannelId || !discord.stockRoleId) return await reply("Use the stock alerts channel.");
+        const enabled = (d.member?.roles || []).includes(discord.stockRoleId);
+        await respond(5, { flags: 64 });
+        let content;
+        try {
+          await discord.api("/guilds/" + discord.guildId + "/members/" + userId + "/roles/" + discord.stockRoleId, enabled ? "DELETE" : "PUT");
+          content = enabled ? "Raffle stock alerts are off." : "Raffle stock alerts are on.";
+        } catch (error) { content = "Could not change your alert preference. Please try again."; }
+        return await discord.api("/webhooks/" + discord.appId + "/" + d.token + "/messages/@original", "PATCH", { content, allowed_mentions: allowedMentions });
+      }
       if (action === "owner-quantity" || action === "owner-quantity-submit") {
         if (userId !== discord.ownerId) return await reply("Only the Discord server owner can change shop quantities.");
         if (d.channel_id !== discord.controlsChannelId) {
@@ -335,20 +418,20 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
     if (!roleProvisioning) {
       const context = discord;
       roleProvisioning = (async () => {
-        const name = "VERIFIED RAFFLES";
+        const name = "Raffle Club";
         const roles = await context.api("/guilds/" + context.guildId + "/roles");
-        const matching = roles.filter(role => String(role.name).toUpperCase() === name);
-        if (matching.length > 1) throw new Error("Multiple VERIFIED RAFFLES roles exist.");
+        const matching = roles.filter(role => ["verified raffles", "raffle club"].includes(String(role.name).trim().toLowerCase()));
+        if (matching.length > 1) throw new Error("Multiple Raffle Club or legacy VERIFIED RAFFLES roles exist; manual reconciliation required.");
         let role = matching[0];
         if (role && (role.managed || String(role.permissions) !== "0")) {
-          throw new Error("The existing VERIFIED RAFFLES role has permissions or is managed.");
+          throw new Error("The existing Raffle Club role has permissions or is managed.");
         }
         if (!role) role = await context.api("/guilds/" + context.guildId + "/roles", "POST", {
           name, permissions: "0", mentionable: false, hoist: false
         });
         else if (role.name !== name) role = await context.api("/guilds/" + context.guildId + "/roles/" + role.id, "PATCH", { name });
         if (!snowflake(role?.id) || role.name !== name || role.managed || String(role.permissions) !== "0") {
-          throw new Error("Discord did not confirm the unprivileged VERIFIED RAFFLES role.");
+          throw new Error("Discord did not confirm the unprivileged Raffle Club role.");
         }
         context.verifiedRoleId = role.id;
         console.log("Raffle verified role ready:", role.id);
@@ -425,5 +508,5 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
       dmInFlight.delete(order.id);
     }
   }
-  return { provision, provisionControls, handle, fulfill, assignVerifiedRole, notifyOwnerPaid, notifyRemovedStock, status };
+  return { provision, provisionControls, handle, fulfill, assignVerifiedRole, notifyOwnerPaid, notifyRemovedStock, configureStockAlerts, publishStockAlerts, status };
 }
