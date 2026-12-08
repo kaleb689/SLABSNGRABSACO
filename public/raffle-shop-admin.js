@@ -161,6 +161,22 @@ function renderWinStatus() {
         failures + " failed · " + easternDate(lastResult.scannedAt)
       : "Waiting for the first linked inbox scan.");
   $("scan-wins").disabled = running;
+  const failedInboxes = running ? [] : lastResult?.failedInboxes || [];
+  const failureLabels = {
+    authentication_failed: "Provider rejected IMAP sign-in",
+    provider_throttled: "Provider is limiting requests",
+    provider_access_restricted: "Provider restricted IMAP access",
+    unsupported_provider: "Mailbox provider is unsupported",
+    connection_timeout: "Connection timed out",
+    connection_closed: "Connection closed during the scan",
+    dns_failed: "Mailbox host could not be reached",
+    tls_failed: "Secure connection failed",
+    mailbox_command_rejected: "Provider rejected the scan",
+    mailbox_scan_failed: "Mailbox scan failed"
+  };
+  $("win-scan-failures").hidden = !failedInboxes.length;
+  $("win-scan-failures").replaceChildren(...failedInboxes.map(inbox =>
+    node("li", inbox.label + " · " + (failureLabels[inbox.reason] || "Mailbox scan failed"))));
 }
 
 function renderWins() {
@@ -173,6 +189,7 @@ function renderWins() {
     card.append(node("h3", win.item || win.sku || "Product needs review"),
       node("p", win.retailer + " · " + win.source + " · Received " + easternDate(win.receivedAt)),
       node("p", win.review ? win.review.status : "Inventory expires " + easternDate(win.expiresAt)));
+    if (!win.item && !win.sku) card.append(node("p", "The scanner could not identify a product name or SKU in this win email."));
     if (win.review || Date.parse(win.expiresAt) <= Date.now()) return card;
     const products = state.products.filter(product => product.retailer.localeCompare(win.retailer, undefined, { sensitivity: "base" }) === 0);
     const match = products.find(product => win.productIds.length === 1 && win.productIds[0] === product.id)
