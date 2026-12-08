@@ -8546,7 +8546,7 @@ targetRaffleClub = registerTargetRaffleClub({
 });
 raffleShop = registerRaffleShop({
   app, stripe, requireCustomer, requireAdmin, dataDir: DATA_DIR, baseUrl: BASE_URL,
-  getAccounts: getCustomerAccounts
+  getAccounts: getCustomerAccounts, getWinSources: getRaffleWinSources
 });
 
 
@@ -45572,18 +45572,14 @@ async function readRecentRetailerOrders(
 }
 
 async function getCustomerSuccessMailboxes(
-  customerAccountId
+  customerAccountId,
+  snapshot = null
 ) {
-  const accounts = await getCustomerAccounts();
-  const owner = accounts.find(account =>
+  const owner = snapshot?.account || (await getCustomerAccounts()).find(account =>
     String(account.id) === String(customerAccountId)
   );
   const signedUpAt = owner?.createdAt || null;
-  const paid =
-    await readJson(
-      PAID_FILE,
-      []
-    );
+  const paid = snapshot ? snapshot.paid : await readJson(PAID_FILE, []);
 
   const paidRecords =
     Array.isArray(paid)
@@ -45763,6 +45759,31 @@ async function approvedOperatorImapInboxes() {
   const stored = await storedOperatorImapInboxes();
   return combineOperatorImapSources(environmentOperatorImapInboxes(),
     stored.map(item => ({...item, source: "admin"})));
+}
+async function getRaffleWinSources() {
+  const [accounts, operatorInboxes, paid] = await Promise.all([
+    getCustomerAccounts(), approvedOperatorImapInboxes(), readJson(PAID_FILE, [])
+  ]);
+  const sources = [];
+  const seen = new Set();
+  for (const inbox of operatorInboxes) {
+    if (!inbox.enabled || !inbox.password || seen.has(inbox.email)) continue;
+    seen.add(inbox.email);
+    sources.push({ client: () => shippingMailboxClient(inbox) });
+  }
+  for (const account of accounts) {
+    if (!account.id || account.id === "demo" || account.disabled) continue;
+    const sinceAt = account.successFullHistory === true ? null : account.createdAt || null;
+    const saved = savedSuccessMailboxes(savedImapEntries(account), sinceAt);
+    const profiles = await getCustomerSuccessMailboxes(account.id, { account, paid });
+    for (const entry of [...saved, ...profiles]) {
+      if (seen.has(entry.email)) continue;
+      seen.add(entry.email);
+      sources.push({ accountId: account.id, sinceAt: entry.signedUpAt,
+        client: () => createCustomerImapClient(entry.email, entry.password).client });
+    }
+  }
+  return sources;
 }
 async function operatorImapHealthSnapshot() {
   const [inboxes, health] = await Promise.all([

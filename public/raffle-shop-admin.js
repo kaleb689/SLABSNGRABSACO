@@ -150,6 +150,43 @@ function renderInventory() {
   $("inventory-pages").replaceChildren(prev, node("p", all.length + " units · Page " + (inventoryPage + 1) + " of " + pages), next);
 }
 
+function renderWins() {
+  const { lastResult, running } = state.linkedMailbox;
+  const failures = Object.values(lastResult?.failures || {}).reduce((a, b) => a + b, 0);
+  $("win-scan-status").textContent = running ? "Scanning linked inboxes…" : lastResult
+    ? lastResult.scanned + " of " + lastResult.mailboxes + " linked inboxes scanned · " +
+      lastResult.wins + " new wins · " + failures + " failed · " + easternDate(lastResult.scannedAt)
+    : "Waiting for the first linked inbox scan.";
+  $("scan-wins").disabled = running;
+  $("raffle-wins").replaceChildren(...state.wins.map(win => {
+    const card = node("article", undefined, "queue-item");
+    card.append(node("h3", win.item || win.sku || "Product needs review"),
+      node("p", win.retailer + " · " + win.source + " · Received " + easternDate(win.receivedAt)),
+      node("p", win.review ? win.review.status : "Inventory expires " + easternDate(win.expiresAt)));
+    if (win.review || Date.parse(win.expiresAt) <= Date.now()) return card;
+    const products = state.products.filter(product => product.retailer.localeCompare(win.retailer, undefined, { sensitivity: "base" }) === 0);
+    const match = products.find(product => win.productIds.length === 1 && win.productIds[0] === product.id)
+      || products.find(product => product.sku === win.sku);
+    const form = node("form", undefined, "shop-form");
+    control(form, "Shop product", "productId", { options: [["", "Select product"], ...products.map(product =>
+      [product.id, product.name + " · " + money(product.priceCents)])], value: match?.id || "" });
+    control(form, "Authorized units", "quantity", { type: "number", min: 1, max: 1000, step: 1, value: 1 });
+    control(form, "I have permission to sell this stock", "authorized", { type: "checkbox" });
+    submit(form, "Add to inventory", async fields => {
+      await request(api + "/wins/" + win.id + "/review", "POST", { productId: fields.get("productId"),
+        quantity: Number(fields.get("quantity")), authorized: fields.has("authorized") });
+      await load();
+      notify("Win added to shop inventory.");
+    });
+    card.append(form, action("Dismiss", () => void run(async () => {
+      await request(api + "/wins/" + win.id + "/review", "POST", { dismiss: true });
+      await load();
+    })));
+    return card;
+  }));
+  if (!state.wins.length) $("raffle-wins").append(node("p", "No recognized wins yet."));
+}
+
 async function load() {
   state = await request(api);
   $("shop-admin").hidden = false;
@@ -175,6 +212,7 @@ async function load() {
   filter.replaceChildren(new Option("All products", ""), ...catalogOptions("products").map(([id, name]) => new Option(name, id)));
   filter.value = state.products.some(item => item.id === selected) ? selected : "";
   renderInventory();
+  renderWins();
   $("scan").disabled = !state.mailbox.configured;
   const result = state.mailbox.lastResult;
   $("imap-status").textContent = !state.mailbox.configured ? "IMAP allocation mailbox is unconfigured." :
@@ -197,6 +235,11 @@ async function load() {
   if (!state.orders.length) $("orders").append(node("p", "No shop orders yet."));
 }
 $("refresh").addEventListener("click", () => void run(load));
+$("scan-wins").addEventListener("click", () => void run(async () => {
+  await request(api + "/wins/sync", "POST");
+  await load();
+  notify("Linked inbox scan started. Use Refresh shop to check progress.");
+}));
 $("scan").addEventListener("click", () => void run(async () => {
   const result = await request(api + "/imap/sync", "POST");
   await load();

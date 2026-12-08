@@ -5,14 +5,16 @@ import {
 } from "./raffle-shop-store.js";
 import { createShopDiscord } from "./raffle-shop-discord.js";
 import { createShopMailbox } from "./raffle-shop-imap.js";
+import { createLinkedWinScanner, approveRaffleWin } from "./raffle-shop-wins.js";
 
 const sessionEvents = new Set(["checkout.session.completed", "checkout.session.expired"]);
 const hasAccess = account => account?.id && account.id !== "demo" && !account.disabled;
 
 export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin, dataDir, baseUrl, getAccounts,
-  runTimers = true }) {
+  getWinSources = async () => [], runTimers = true }) {
   const store = createShopStore(dataDir);
   const mailbox = createShopMailbox(store);
+  const winScanner = createLinkedWinScanner({ store, getSources: getWinSources });
   const work = new Map();
   const findAccount = async userId => {
     const accounts = (await getAccounts()).filter(a => hasAccess(a) && a.discordLinkedAt && String(a.discordUserId) === String(userId));
@@ -237,7 +239,9 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
         ? { ...row, status: "expired" } : row),
       orders: state.orders.slice(-100).reverse().map(row => ({ ...publicShopOrder(row), checkoutUrl: null,
         discordDeliveredAt: row.discordDeliveredAt, stripeSessionId: row.sessionId })),
-      mailbox: mailbox.status(), discord: discord.status() };
+      wins: (state.wins || []).slice().sort((a, b) => b.receivedAt - a.receivedAt).slice(0, 200)
+        .map(({ accountId, ...win }) => ({ ...win, source: accountId ? "Linked customer mailbox" : "Operator mailbox" })),
+      linkedMailbox: winScanner.status(), mailbox: mailbox.status(), discord: discord.status() };
   }));
   app.post(admin + "/catalog/:table", requireAdmin, route(req =>
     store.change(state => saveShopSetting(state, req.params.table, req.body || {}))));
@@ -271,11 +275,20 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
     else throw new ShopError("Expired stock cannot be returned to sale.", 409);
     return item;
   })));
+  app.post(admin + "/wins/:id/review", requireAdmin, route(req =>
+    store.change(state => approveRaffleWin(state, req.params.id, req.body || {}))));
+  app.post(admin + "/wins/sync", requireAdmin, route(() => {
+    void winScanner.sync().catch(error => console.error("Raffle Shop linked scan failed:", error.name));
+    return { running: true };
+  }));
   app.post(admin + "/imap/sync", requireAdmin, route(() => mailbox.sync()));
   if (runTimers) {
     const runSweep = () => void sweep().catch(error => console.error("Raffle Shop sweep failed:", error.name));
     const runSync = () => void mailbox.sync().catch(error => console.error("Raffle Shop IMAP:", error.message));
     setInterval(runSweep, 60000).unref();
+    const runWinScan = () => void winScanner.sync().catch(error => console.error("Raffle Shop linked scan failed:", error.name));
+    setTimeout(runWinScan, 30000).unref();
+    setInterval(runWinScan, 300000).unref();
     if (mailbox.status().configured) {
       setTimeout(runSync, 5000).unref();
       setInterval(runSync, 120000).unref();
