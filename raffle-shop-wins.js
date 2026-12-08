@@ -2,7 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { simpleParser } from "mailparser";
 import { protectImapClient, mailboxFailureReason } from "./mailbox-sync.js";
 import { nextDayEasternExpiration } from "./raffle-shop-expiration.js";
-import { importShopAllocation, ShopError } from "./raffle-shop-store.js";
+import { importShopAllocation, ShopError, winPhraseEnvelope } from "./raffle-shop-store.js";
+
+import { authenticateRaffleWin } from "./raffle-shop-win-auth.js";
 
 const day = 86400000;
 const mailboxDeadlineMs = 75000;
@@ -142,10 +144,42 @@ export function approveRaffleWin(state, id, input, now = Date.now()) {
   const allocation = importShopAllocation(state, { source: "linked-imap", sourceId: win.id,
     sku: product.sku, quantity: input.quantity, receivedAt: win.receivedAt }, now);
   if (!allocation) throw new ShopError("This inventory was already imported.", 409);
+  for (const unit of state.allocations.filter(row => row.source === "linked-imap" && row.sourceId === win.id)) {
+    if (win.expiresAt < unit.expiresAt) unit.expiresAt = win.expiresAt;
+  }
   if (needsVerifiedSku) win.verifiedSku = product.sku;
   if (!product.productUrl && win.productUrl && product.sku === win.sku) product.productUrl = win.productUrl;
   win.review = { status: "stocked", at: now, productId: product.id, quantity: allocation.added };
   return win.review;
+}
+
+export function autoStockVerifiedWins(state, now = Date.now()) {
+  const activeCategories = new Set((state.categories || []).filter(row => row.active).map(row => row.id));
+  const availableProducts = state.products.filter(product => product.active && activeCategories.has(product.categoryId) &&
+    Number.isSafeInteger(product.priceCents) && product.priceCents >= 0);
+  const previousAllocations = new Set((state.allocations || []).filter(unit => unit.source === "linked-imap").map(unit => unit.sourceId));
+  let stocked = 0;
+  for (const win of state.wins || []) {
+    if (!win.authenticated || win.review || previousAllocations.has(win.id) ||
+        !(Date.parse(win.expiresAt) > now) || !winPhraseEnvelope(state, win)) continue;
+    const winners = availableProducts.filter(product => {
+      if (normalize(product.retailer) !== normalize(win.retailer)) return false;
+      if (win.sku) return product.sku === win.sku;
+      if (win.imageUrl && String(product.imageUrl || "").split("?")[0] === win.imageUrl) return true;
+      if (/(?:\.\.\.|…)\s*$/.test(win.item || "")) return false;
+      const title = value => normalize(value).replace(/^(?:pokemon trading card game|pokémon trading card game|pokemon tcg|pokémon tcg) /, "");
+      const item = title(win.item);
+      return item.length >= 12 && item === title(product.name);
+    });
+    if (winners.length !== 1) continue;
+    const [product] = winners;
+    if (win.productIds?.length && !win.productIds.includes(product.id)) continue;
+    if (!win.sku) win.productIds = [product.id];
+    const review = approveRaffleWin(state, win.id, { productId: product.id, authorized: true, quantity: 1 }, now);
+    review.automatic = true;
+    stocked++;
+  }
+  return stocked;
 }
 
 export function createLinkedWinScanner({ store, getSources }) {
@@ -184,10 +218,16 @@ export function createLinkedWinScanner({ store, getSources }) {
             const recipients = [...new Set((message.envelope?.to || []).map(item => emailAddress(item.address)).filter(Boolean))];
             const mailboxEmail = emailAddress(source.mailboxEmail);
             const recipientEmail = recipients.length === 1 ? recipients[0] : "";
+            const authenticated = await authenticateRaffleWin(message.source,
+              { retailer: win.retailer, sender, recipientEmail, messageId: message.envelope?.messageId, subject, parsed, receivedAt });
+            if (authenticated) {
+              const signedExpiry = nextDayEasternExpiration(parsed.date.getTime());
+              if (signedExpiry < win.expiresAt) win.expiresAt = signedExpiry;
+            }
             const legacyId = hash(source.accountId || "operator", messageKey);
             const emailKey = recipientEmail || mailboxEmail;
             const messageIdentity = emailKey ? hash("raffle-win-email", emailKey, messageKey) : legacyId;
-            wins.push({ ...win, id: messageIdentity, legacyId, messageIdentity, mailboxEmail, recipientEmail,
+            wins.push({ ...win, id: messageIdentity, legacyId, messageIdentity, mailboxEmail, recipientEmail, authenticated,
               accountId: source.accountId || null });
           }
         }
@@ -207,7 +247,7 @@ export function createLinkedWinScanner({ store, getSources }) {
   async function scan() {
     const sources = await getSources();
     const { products } = await store.read();
-    const result = { mailboxes: sources.length, scanned: 0, wins: 0, updated: 0, failures: {},
+    const result = { mailboxes: sources.length, scanned: 0, wins: 0, updated: 0, autoStocked: 0, failures: {},
       failedInboxes: [], scannedAt: null };
     progress = { completed: 0, total: sources.length };
     let cursor = 0;
@@ -248,9 +288,15 @@ export function createLinkedWinScanner({ store, getSources }) {
               }
               // Preserve the original ID for inventory units already tied to this notice.
               byMessage.set(win.messageIdentity, existing);
+              if (existing.authenticated && !win.authenticated) continue;
               if (win.sku && existing.sku && win.sku !== existing.sku) continue;
               const mailboxEmail = existing.mailboxEmail || win.mailboxEmail;
               const recipientEmail = existing.recipientEmail || win.recipientEmail;
+              const sameRecipient = !existing.recipientEmail || existing.recipientEmail === win.recipientEmail;
+              const authenticated = Boolean(existing.authenticated || (win.authenticated && sameRecipient &&
+                (!existing.sku || existing.sku === win.sku) && (!existing.item || existing.item === win.item) &&
+                (!existing.imageUrl || existing.imageUrl === win.imageUrl)));
+              const expiresAt = authenticated && win.authenticated && win.expiresAt < existing.expiresAt ? win.expiresAt : existing.expiresAt;
               const productIds = win.productIds.length ? win.productIds : existing.productIds;
               const item = existing.item || win.item;
               const sku = existing.sku || win.sku;
@@ -260,10 +306,10 @@ export function createLinkedWinScanner({ store, getSources }) {
                 state.products.find(product => product.id === existing.review.productId && product.sku === sku &&
                   normalize(product.retailer) === normalize(existing.retailer) && !product.productUrl);
               if (stockedProduct) stockedProduct.productUrl = productUrl;
-              if (stockedProduct || existing.messageIdentity !== win.messageIdentity ||
+              if (stockedProduct || authenticated !== Boolean(existing.authenticated) || expiresAt !== existing.expiresAt || existing.messageIdentity !== win.messageIdentity ||
                   mailboxEmail !== existing.mailboxEmail || recipientEmail !== existing.recipientEmail || item !== existing.item || sku !== existing.sku || imageUrl !== existing.imageUrl || productUrl !== existing.productUrl ||
                   JSON.stringify(productIds) !== JSON.stringify(existing.productIds)) {
-                Object.assign(existing, { messageIdentity: win.messageIdentity, mailboxEmail, recipientEmail, item, sku, productIds, ...(imageUrl ? { imageUrl } : {}), ...(productUrl ? { productUrl } : {}) });
+                Object.assign(existing, { authenticated, expiresAt, messageIdentity: win.messageIdentity, mailboxEmail, recipientEmail, item, sku, productIds, ...(imageUrl ? { imageUrl } : {}), ...(productUrl ? { productUrl } : {}) });
                 updated++;
               }
             }
@@ -282,6 +328,8 @@ export function createLinkedWinScanner({ store, getSources }) {
     const workers = await Promise.allSettled(Array.from({ length: Math.min(3, sources.length) }, worker));
     const failed = workers.find(worker => worker.status === "rejected");
     if (failed) throw failed.reason;
+    result.autoStocked = await store.change(state => autoStockVerifiedWins(state) || undefined) || 0;
+    if (result.autoStocked) revision = randomUUID();
     result.scannedAt = new Date().toISOString();
     return (lastResult = result);
   }

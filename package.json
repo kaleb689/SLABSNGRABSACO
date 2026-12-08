@@ -15,10 +15,11 @@
   "dependencies": {
     "express": "^4.21.2",
     "imapflow": "^2.0.5",
+    "mailauth": "^8.2.0",
     "mailparser": "^3.7.4",
     "otplib": "^12.0.1",
+    "sharp": "^0.34.1",
     "stripe": "^17.5.0",
-    "web-push": "^3.6.7",
-    "sharp": "^0.34.1"
+    "web-push": "^3.6.7"
   }
 }

@@ -160,7 +160,7 @@ function renderWinStatus() {
     ? (progress ? "Scanning linked inboxes · " + progress.completed + " of " + progress.total + " checked" : "Loading linked inboxes…")
     : error || (lastResult
       ? "Scan complete · " + lastResult.scanned + " of " + lastResult.mailboxes + " inboxes scanned · " +
-        lastResult.wins + " new wins · " + (lastResult.updated || 0) + " updated · " +
+        lastResult.wins + " new wins · " + (lastResult.updated || 0) + " updated · " + (lastResult.autoStocked || 0) + " listed automatically · " +
         failures + " failed · " + easternDate(lastResult.scannedAt)
       : "Waiting for the first linked inbox scan.");
   $("scan-wins").disabled = running;
@@ -213,7 +213,7 @@ function renderWins() {
     card.append(node("h3", win.item || win.sku || "Product needs review"),
       node("p", win.retailer + " · " + win.source + " · Received " + easternDate(win.receivedAt)),
       node("p", winEmailLabel(win)),
-      node("p", win.review ? win.review.status : "Inventory expires " + easternDate(win.expiresAt)));
+      node("p", win.review ? (win.review.automatic ? "Listed automatically" : win.review.status) : "Inventory expires " + easternDate(win.expiresAt)));
     if (win.imageUrl) {
       const image = node("img");
       image.src = win.imageUrl;

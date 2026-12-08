@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { generateKeyPairSync } from "node:crypto";
+import { dkimSign } from "mailauth";
+import { simpleParser } from "mailparser";
+import { authenticateRaffleWin } from "../raffle-shop-win-auth.js";
+import { createPhraseCodec, importEmailPhrases } from "../raffle-shop-fulfillment.js";
 import { EventEmitter } from "node:events";
-import { approveRaffleWin, identifyRaffleWin, createLinkedWinScanner } from "../raffle-shop-wins.js";
+import { approveRaffleWin, identifyRaffleWin, createLinkedWinScanner, autoStockVerifiedWins } from "../raffle-shop-wins.js";
 import { nextDayEasternExpiration } from "../raffle-shop-expiration.js";
 
 const receivedAt = Date.parse("2026-12-07T21:00:00Z");
@@ -109,7 +114,7 @@ test("Target SKU can be recovered from a product URL inside an email link", () =
 
 test("failed inbox summaries show fixed reasons without raw IMAP diagnostics", async () => {
   const scanner = createLinkedWinScanner({
-    store: { read: async () => ({ products: [] }) },
+    store: { read: async () => ({ products: [] }), change: async edit => edit({ products: [], allocations: [] }) },
     getSources: async () => [
       { label: "Owner inbox", client: () => { throw Object.assign(new Error("private response"), { authenticationFailed: true }); } },
       { accountId: "private account id", client: () => { throw Object.assign(new Error("private response"), { code: "ETIMEDOUT" }); } }
@@ -177,4 +182,45 @@ test("a win without product evidence requires explicit verification of the exact
   assert.throws(() => approveRaffleWin(state, "unresolved", { ...input, verifiedSku: "1013645543" }, receivedAt), /Verify the exact SKU/);
   approveRaffleWin(state, "unresolved", { ...input, verifiedSku: product.sku }, receivedAt);
   assert.equal(state.wins[0].verifiedSku, product.sku);
+});
+
+test("automatic stocking verifies that the retailer signed the exact recipient, subject, message ID and product body", async () => {
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048,
+    privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "der" } });
+  const received = new Date();
+  const base = Buffer.from("Date: " + received.toUTCString() + "\r\nFrom: Target <orders@oe1.target.com>\r\nTo: owner@example.test\r\n" +
+    "Subject: You were selected in the drawing!\r\nMessage-ID: <win@target.com>\r\n" +
+    "Content-Type: text/plain\r\n\r\nProduct: Elite Trainer Box\r\nTCIN: 94888888\r\n");
+  const signed = await dkimSign(base, { signatureData: [{ signingDomain: "target.com", selector: "test", privateKey }],
+    headerList: ["date", "from", "to", "subject", "message-id", "content-type"] });
+  const source = Buffer.concat([Buffer.from(signed.signatures), base]);
+  const txt = async () => [["v=DKIM1; k=rsa; p=" + publicKey.toString("base64")]];
+  const verify = async mail => authenticateRaffleWin(mail, { retailer: "Target", sender: "orders@oe1.target.com",
+    recipientEmail: "owner@example.test", messageId: "<win@target.com>", subject: "You were selected in the drawing!",
+    parsed: await simpleParser(mail), receivedAt: received.getTime() }, txt);
+  assert.equal(await verify(source), true);
+  assert.equal(await verify(Buffer.from(source.toString().replace("94888888", "1013645543"))), false);
+  assert.equal(await verify(base), false);
+});
+
+test("saving a price auto-lists one unexpired, verified exact match and leaves ambiguous and unsigned wins out", () => {
+  const state = {
+    products: [{ ...product, active: true, categoryId: "cards", priceCents: 500 }],
+    categories: [{ id: "cards", active: true }], allocations: [],
+    wins: [
+      { id: "exact", retailer: "Target", sku: product.sku, authenticated: true, recipientEmail: "owner@example.test", receivedAt,
+        expiresAt: nextDayEasternExpiration(receivedAt) },
+      { id: "ambiguous", retailer: "Target", item: "Pokémon TCG: 30t...", authenticated: true, recipientEmail: "owner@example.test", receivedAt,
+        expiresAt: nextDayEasternExpiration(receivedAt) },
+      { id: "unsigned", retailer: "Target", sku: product.sku, recipientEmail: "owner@example.test", receivedAt,
+        expiresAt: nextDayEasternExpiration(receivedAt) }
+    ]
+  };
+  importEmailPhrases(state, "owner@example.test:demo phrase", createPhraseCodec("test key"));
+  assert.equal(autoStockVerifiedWins(state, receivedAt), 1);
+  assert.equal(autoStockVerifiedWins(state, receivedAt), 0);
+  assert.equal(state.allocations[0].sourceId, "exact");
+  assert.equal(state.wins[0].review.automatic, true);
+  assert.equal(state.wins[1].review, undefined);
+  assert.equal(state.wins[2].review, undefined);
 });
