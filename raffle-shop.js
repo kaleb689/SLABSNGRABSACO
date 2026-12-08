@@ -6,7 +6,7 @@ import {
 } from "./raffle-shop-store.js";
 import { createShopDiscord } from "./raffle-shop-discord.js";
 import { createShopMailbox } from "./raffle-shop-imap.js";
-import { createLinkedWinScanner, approveRaffleWin } from "./raffle-shop-wins.js";
+import { createLinkedWinScanner, approveRaffleWin, autoStockVerifiedWins } from "./raffle-shop-wins.js";
 import { createPhraseCodec, importEmailPhrases, saveWinFulfillment } from "./raffle-shop-fulfillment.js";
 
 const sessionEvents = new Set(["checkout.session.completed", "checkout.session.expired"]);
@@ -281,14 +281,19 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
       wins: recentWins(state),
       linkedMailbox: winScanner.status(), mailbox: mailbox.status(), discord: discord.status() };
   }));
-  app.post(admin + "/catalog/:table", requireAdmin, route(req =>
-    store.change(state => saveShopSetting(state, req.params.table, req.body || {}))));
+  app.post(admin + "/catalog/:table", requireAdmin, route(req => store.change(state => {
+    const setting = saveShopSetting(state, req.params.table, req.body || {});
+    if (req.params.table !== "discounts") autoStockVerifiedWins(state);
+    return setting;
+  })));
   app.put(admin + "/catalog/:table/:id", requireAdmin, route(req => store.change(state => {
     const { table, id } = req.params;
     if (!["categories", "products", "discounts"].includes(table) || !state[table].some(row => row.id === id)) {
       throw new ShopError("Catalog setting not found.", 404);
     }
-    return saveShopSetting(state, table, req.body || {}, id);
+    const setting = saveShopSetting(state, table, req.body || {}, id);
+    if (table !== "discounts") autoStockVerifiedWins(state);
+    return setting;
   })));
   app.delete(admin + "/catalog/:table/:id", requireAdmin, route(req => store.change(state => {
     const { table, id } = req.params;
@@ -323,7 +328,10 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
   const phraseUpload = express.text({ type: "text/plain", limit: "160kb" });
   app.post(admin + "/fulfillment/import", requireAdmin, phraseUpload, route(req => {
     if (typeof req.body !== "string") throw new ShopError("Upload a plain-text email and phrase list.");
-    return store.change(state => importEmailPhrases(state, req.body, phraseCodec));
+    return store.change(state => {
+      const imported = importEmailPhrases(state, req.body, phraseCodec);
+      return { ...imported, autoStocked: autoStockVerifiedWins(state) };
+    });
   }));
   app.post("/api/raffle-shop/fulfillment/import-once", (req, res, next) => {
     const expectedHash = process.env.RAFFLE_PHRASE_IMPORT_TOKEN_HASH || "";
