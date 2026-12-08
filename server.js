@@ -4410,6 +4410,11 @@ function requireJsonForMutation(
     return next();
   }
 
+  if (req.method === "POST" && req.is("text/plain") &&
+      ["/admin/raffle-shop/fulfillment/import", "/raffle-shop/fulfillment/import-once"].includes(req.path)) {
+    return next();
+  }
+
   if (
     !req.is(
       "application/json"
