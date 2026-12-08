@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { approveRaffleWin, identifyRaffleWin } from "../raffle-shop-wins.js";
+import { EventEmitter } from "node:events";
+import { approveRaffleWin, identifyRaffleWin, createLinkedWinScanner } from "../raffle-shop-wins.js";
 
 const receivedAt = Date.parse("2026-12-07T21:00:00Z");
 const product = { id: "box", sku: "94888888", name: "Elite Trainer Box", retailer: "Target" };
@@ -29,4 +30,66 @@ test("inventory approval is explicit, single-use and bounded by the win expiry",
   assert.ok(state.allocations.every(row => row.expiresAt === "2026-12-08T16:00:00.000Z"));
   assert.throws(() => approveRaffleWin(state, "first", request, receivedAt), /already/);
   assert.throws(() => approveRaffleWin(state, "second", request, Date.parse("2026-12-08T16:00:00Z")), /expired/);
+});
+
+test("Target win product cards identify a SKU and item from the linked image", () => {
+  const html = '<a href="https://www.target.com/p/elite-trainer-box/-/A-94888888">' +
+    '<img src="image.jpg" alt="Pokémon Elite Trainer Box"></a>';
+  const match = identifyRaffleWin({ ...message, text: "You were selected in our raffle.", html }, []);
+  assert.equal(match.sku, "94888888");
+  assert.equal(match.item, "Pokémon Elite Trainer Box");
+  assert.equal(identifyRaffleWin({ ...message, text: "You were selected in our raffle.",
+    html: html.replace("www.target.com", "target.com.example.org") }, []).sku, "");
+});
+
+test("rescans enrich existing wins and publish completion without duplicating inventory", async () => {
+  const state = { products: [], wins: [] };
+  const receipt = new Date();
+  const envelope = { from: [{ address: "orders@target.com" }], subject: "You won the raffle",
+    messageId: "<linked-win-extraction-test@target.com>" };
+  let body = "You won the raffle.";
+  const makeClient = () => Object.assign(new EventEmitter(), {
+    usable: true,
+    async connect() {},
+    async logout() {},
+    async getMailboxLock(_name, options) {
+      assert.equal(options.readOnly, true);
+      return { release() {} };
+    },
+    async search() { return [1]; },
+    async fetchAll() { return [{ uid: 1, internalDate: receipt, size: 1000 }]; },
+    async *fetch() {
+      yield { envelope, internalDate: receipt, source: Buffer.from(
+        "Content-Type: text/html\r\n\r\n" + body
+      ) };
+    }
+  });
+  const scanner = createLinkedWinScanner({
+    store: { read: async () => state, change: async edit => edit(state) },
+    getSources: async () => [{ client: makeClient }]
+  });
+  const pending = scanner.sync();
+  assert.equal(scanner.status().running, true);
+  assert.equal(scanner.sync(), pending);
+  assert.equal((await pending).wins, 1);
+  assert.equal(state.wins[0].item, "");
+  assert.equal(scanner.status().running, false);
+  const initialRevision = scanner.status().revision;
+  assert.deepEqual(scanner.status().progress, { total: 1, completed: 1 });
+  body = '<p>You won the raffle.</p><a href="https://www.target.com/p/box/-/A-94888888">' +
+    '<img alt="Pokémon Elite Trainer Box"></a>';
+  const refreshed = await scanner.sync();
+  assert.equal(refreshed.wins, 0);
+  assert.equal(refreshed.updated, 1);
+  assert.equal(state.wins.length, 1);
+  assert.equal(state.wins[0].sku, "94888888");
+  assert.notEqual(scanner.status().revision, initialRevision);
+});
+
+test("a failed scan leaves a visible terminal status and can be restarted", async () => {
+  const scanner = createLinkedWinScanner({ store: { read: async () => ({ products: [] }) },
+    getSources: async () => { throw new Error("private storage error"); } });
+  await assert.rejects(scanner.sync());
+  assert.equal(scanner.status().running, false);
+  assert.equal(scanner.status().error, "Unable to complete the mailbox scan.");
 });

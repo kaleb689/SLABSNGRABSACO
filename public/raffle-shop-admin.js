@@ -150,14 +150,24 @@ function renderInventory() {
   $("inventory-pages").replaceChildren(prev, node("p", all.length + " units · Page " + (inventoryPage + 1) + " of " + pages), next);
 }
 
-function renderWins() {
-  const { lastResult, running } = state.linkedMailbox;
+function renderWinStatus() {
+  const { lastResult, running, progress, error } = state.linkedMailbox;
   const failures = Object.values(lastResult?.failures || {}).reduce((a, b) => a + b, 0);
-  $("win-scan-status").textContent = running ? "Scanning linked inboxes…" : lastResult
-    ? lastResult.scanned + " of " + lastResult.mailboxes + " linked inboxes scanned · " +
-      lastResult.wins + " new wins · " + failures + " failed · " + easternDate(lastResult.scannedAt)
-    : "Waiting for the first linked inbox scan.";
+  $("win-scan-status").textContent = running
+    ? (progress ? "Scanning linked inboxes · " + progress.completed + " of " + progress.total + " checked" : "Loading linked inboxes…")
+    : error || (lastResult
+      ? "Scan complete · " + lastResult.scanned + " of " + lastResult.mailboxes + " inboxes scanned · " +
+        lastResult.wins + " new wins · " + (lastResult.updated || 0) + " updated · " +
+        failures + " failed · " + easternDate(lastResult.scannedAt)
+      : "Waiting for the first linked inbox scan.");
   $("scan-wins").disabled = running;
+}
+
+function renderWins() {
+  renderWinStatus();
+  const drafts = new Map(Array.from($("raffle-wins").querySelectorAll("form[data-win-id]"), form => [
+    form.dataset.winId, { product: form.elements.productId, quantity: form.elements.quantity, authorized: form.elements.authorized }
+  ]));
   $("raffle-wins").replaceChildren(...state.wins.map(win => {
     const card = node("article", undefined, "queue-item");
     card.append(node("h3", win.item || win.sku || "Product needs review"),
@@ -168,10 +178,19 @@ function renderWins() {
     const match = products.find(product => win.productIds.length === 1 && win.productIds[0] === product.id)
       || products.find(product => product.sku === win.sku);
     const form = node("form", undefined, "shop-form");
-    control(form, "Shop product", "productId", { options: [["", "Select product"], ...products.map(product =>
+    form.dataset.winId = win.id;
+    const draft = drafts.get(win.id);
+    const productField = control(form, "Shop product", "productId", { options: [["", "Select product"], ...products.map(product =>
       [product.id, product.name + " · " + money(product.priceCents)])], value: match?.id || "" });
-    control(form, "Authorized units", "quantity", { type: "number", min: 1, max: 1000, step: 1, value: 1 });
-    control(form, "I have permission to sell this stock", "authorized", { type: "checkbox" });
+    if (draft && draft.product.value !== draft.product.dataset.initialValue &&
+        (draft.product.value === "" || products.some(product => product.id === draft.product.value))) {
+      productField.value = draft.product.value;
+    }
+    const initialMatch = match?.id || "";
+    productField.dataset.initialValue = initialMatch;
+    control(form, "Authorized units", "quantity", { type: "number", min: 1, max: 1000, step: 1, value: draft?.quantity.value ?? 1 });
+    control(form, "I have permission to sell this stock", "authorized", { type: "checkbox",
+      value: draft?.authorized.checked && draft.product.value === productField.value });
     submit(form, "Add to inventory", async fields => {
       await request(api + "/wins/" + win.id + "/review", "POST", { productId: fields.get("productId"),
         quantity: Number(fields.get("quantity")), authorized: fields.has("authorized") });
@@ -235,10 +254,48 @@ async function load() {
   if (!state.orders.length) $("orders").append(node("p", "No shop orders yet."));
 }
 $("refresh").addEventListener("click", () => void run(load));
+let winPollTimer;
+
+function scheduleWinPoll(delay = 0) {
+  clearTimeout(winPollTimer);
+  winPollTimer = setTimeout(async () => {
+    let retry = 0;
+    let stopped = false;
+    try {
+      if (!state || busy) return;
+      const snapshot = state;
+      const data = await request(api + "/wins/status?revision=" + encodeURIComponent(snapshot.linkedMailbox.revision));
+      if (busy || snapshot !== state) return;
+      state.linkedMailbox = data.linkedMailbox;
+      if (data.wins) {
+        state.wins = data.wins;
+        renderWins();
+      } else renderWinStatus();
+    } catch (error) {
+      if (error.status !== 401 && error.status !== 403) retry = 10000;
+      else {
+        stopped = true;
+        $("win-scan-status").textContent = "Sign in to view linked inbox status.";
+        return;
+      }
+      $("win-scan-status").textContent = "Scan status unavailable. Retrying…";
+    } finally {
+      if (!stopped) {
+        scheduleWinPoll(retry || (state?.linkedMailbox.running ? 3000 : 10000));
+      }
+    }
+  }, delay);
+}
+
 $("scan-wins").addEventListener("click", () => void run(async () => {
-  await request(api + "/wins/sync", "POST");
-  await load();
-  notify("Linked inbox scan started. Use Refresh shop to check progress.");
+  $("scan-wins").disabled = true;
+  try {
+    const revision = state.linkedMailbox.revision;
+    state.linkedMailbox = { ...await request(api + "/wins/sync", "POST"), revision };
+  } finally {
+    renderWinStatus();
+    scheduleWinPoll();
+  }
 }));
 $("scan").addEventListener("click", () => void run(async () => {
   const result = await request(api + "/imap/sync", "POST");
@@ -249,4 +306,7 @@ for (const id of ["inventory-product", "inventory-status"]) $(id).addEventListen
   inventoryPage = 0;
   renderInventory();
 });
-void run(load);
+void run(async () => {
+  await load();
+  scheduleWinPoll();
+});
