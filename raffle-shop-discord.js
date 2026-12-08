@@ -227,6 +227,18 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
     }
     return true;
   }
+  async function notifyOwnerPaid(orderId, title, body, path) {
+    if (!discord || !snowflake(discord.ownerId)) return false;
+    const dm = await discord.api("/users/@me/channels", "POST", { recipient_id: discord.ownerId });
+    const nonce = createHash("sha256").update("raffle-shop-paid:" + orderId).digest("hex").slice(0, 24);
+    await discord.api("/channels/" + dm.id + "/messages", "POST", {
+      content: "**" + safe(title) + "**\n" + safe(body),
+      components: [row({ type: 2, style: 5, label: "View Admin orders", url: baseUrl + path })],
+      allowed_mentions: allowedMentions, nonce, enforce_nonce: true
+    });
+    return true;
+  }
+
   async function notifyRemovedStock() {
     if (!discord || !snowflake(discord.ownerId) || removalsInFlight) return;
     removalsInFlight = true;
@@ -306,5 +318,5 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
       dmInFlight.delete(order.id);
     }
   }
-  return { provision, handle, fulfill, notifyRemovedStock, status };
+  return { provision, handle, fulfill, notifyOwnerPaid, notifyRemovedStock, status };
 }

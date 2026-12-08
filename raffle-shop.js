@@ -4,6 +4,7 @@ import {
   createShopStore, shopCatalog, shopId, snowflake, saveShopSetting, importShopAllocation,
   reserveShopOrder, applyShopSession, emailAllocationMatches, winPhraseEnvelope, shopListingQuantities, setShopListingQuantity, removeShopAllocation, publicShopOrder, ShopError, purchaseType
 } from "./raffle-shop-store.js";
+import { sendBackgroundAdminPush } from "./admin-push.js";
 import { createShopDiscord } from "./raffle-shop-discord.js";
 import { createShopMailbox } from "./raffle-shop-imap.js";
 import { createLinkedWinScanner, approveRaffleWin, autoStockVerifiedWins } from "./raffle-shop-wins.js";
@@ -13,11 +14,12 @@ const sessionEvents = new Set(["checkout.session.completed", "checkout.session.e
 const hasAccess = account => account?.id && account.id !== "demo" && !account.disabled;
 
 export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin, dataDir, baseUrl, getAccounts,
-  getWinSources = async () => [], phraseCodec = createPhraseCodec(), runTimers = true }) {
+  getWinSources = async () => [], phraseCodec = createPhraseCodec(), sendAdminPush = sendBackgroundAdminPush, runTimers = true }) {
   const store = createShopStore(dataDir);
   const mailbox = createShopMailbox(store);
   const winScanner = createLinkedWinScanner({ store, getSources: getWinSources });
   const work = new Map();
+  const ownerAlertsInFlight = new Set();
   const findAccount = async userId => {
     const accounts = (await getAccounts()).filter(a => hasAccess(a) && a.discordLinkedAt && String(a.discordUserId) === String(userId));
     return accounts.length === 1 ? accounts[0] : null;
@@ -73,7 +75,9 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
   }
   function syncSession(session) {
     return store.change(state => {
+      const prior = state.orders.find(order => order.id === session.metadata?.shop_order_id)?.status;
       const order = applyShopSession(state, session);
+      if (order?.status === "paid" && prior !== "paid") order.ownerPurchaseAlert = {};
       if (order?.status === "paid" && state.carts) {
         const current = state.carts[order.accountId] || [];
         const quantities = new Map(order.lines.map(line => [line.productId, line.quantity]));
@@ -94,9 +98,45 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
     if (order.status === "paid") void deliver(order);
     return true;
   }
+  async function alertOwner(order) {
+    if (!order.ownerPurchaseAlert || ownerAlertsInFlight.has(order.id) ||
+        Date.now() - order.paidAt >= 7 * 86400000) return;
+    ownerAlertsInFlight.add(order.id);
+    const title = "New Raffle Shop purchase";
+    const subtotal = "$" + (order.totalCents / 100).toFixed(2);
+    const items = order.lines.slice(0, 3).map(line => line.quantity + "× " + line.name.replace(/\s+/g, " ").slice(0, 55));
+    const remaining = order.lines.length - items.length;
+    const body = subtotal + " · " + items.join(", ") + (remaining ? " +" + remaining + " more" : "") +
+      " · Order " + order.id.slice(0, 8);
+    const path = "/raffle-shop-admin.html#orders";
+    async function send(channel, delivery) {
+      if (order.ownerPurchaseAlert[channel]) return;
+      try {
+        if (!await delivery()) return;
+        await store.change(state => {
+          const current = state.orders.find(item => item.id === order.id);
+          if (!current?.ownerPurchaseAlert) return;
+          current.ownerPurchaseAlert[channel] = Date.now();
+          return true;
+        });
+      } catch (error) {
+        console.error("Raffle Shop purchase alert failed:", channel, error.name);
+      }
+    }
+    try {
+      await Promise.all([
+        send("push", () => sendAdminPush(dataDir, "newOrders", title, body, path, "raffle-shop-paid:" + order.id)),
+        send("discord", () => discord.notifyOwnerPaid(order.id, title, body, path))
+      ]);
+    } finally {
+      ownerAlertsInFlight.delete(order.id);
+    }
+  }
   async function deliver(order) {
-    try { await discord.fulfill(order); }
-    catch (error) { console.error("Raffle Shop private delivery failed:", error.name); }
+    await Promise.all([
+      alertOwner(order),
+      discord.fulfill(order).catch(error => console.error("Raffle Shop private delivery failed:", error.name))
+    ]);
   }
   async function checkout(order) {
     return serializeOrder(order.id, async () => {
@@ -168,7 +208,8 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
       const { orders } = await store.read();
       for (const order of orders) {
         try {
-          if (order.status === "paid" && !order.discordDeliveredAt) await deliver(order);
+          if (order.status === "paid" && (!order.discordDeliveredAt || (order.ownerPurchaseAlert &&
+              (!order.ownerPurchaseAlert.push || !order.ownerPurchaseAlert.discord)))) await deliver(order);
           if (["creating", "reserved"].includes(order.status) && order.stripeExpiresAt * 1000 <= now) {
             const settled = await reconcile(order.id, true);
             if (settled.status === "paid") await deliver(settled);

@@ -41,7 +41,7 @@ test("IMAP accepts signed manifests, rejects tampering and deduplicates receipts
   assert.equal(shopCatalog(state, Date.parse("2026-12-06T16:00:00Z")).products.length, 0);
 });
 
-async function setup(t) {
+async function setup(t, { sendAdminPush } = {}) {
   const dataDir = await mkdtemp(path.join(tmpdir(), "raffle-shop-test-"));
   const app = express();
   app.use(express.json());
@@ -69,7 +69,7 @@ async function setup(t) {
     }
   } } };
   const service = registerRaffleShop({ app, stripe, dataDir, baseUrl: "https://slabsngrabsaco.example",
-    getAccounts: async () => accounts, phraseCodec: createPhraseCodec("test-only-raffle-key"), runTimers: false,
+    getAccounts: async () => accounts, sendAdminPush, phraseCodec: createPhraseCodec("test-only-raffle-key"), runTimers: false,
     requireCustomer(req, res, next) {
       req.customerAccount = accounts.find(account => account.id === req.get("x-test-account"));
       if (!req.customerAccount) return res.sendStatus(401);
@@ -338,4 +338,45 @@ test("posted quantities cap purchases and notify only the owner of each removed 
   await admin("/inventory/" + (await store.read()).allocations.find(unit => unit.sourceId === "draw-0").id, "PATCH", { status: "removed" });
   for (let i = 0; i < 30 && (await store.read()).removalNotices?.length; i++) await new Promise(resolve => setTimeout(resolve, 5));
   assert.match(messages.at(-1), /win0@example\.test/);
+});
+
+test("confirmed purchases alert Admin push and the server owner once without sharing fulfillment details", async t => {
+  const pushes = [];
+  const ownerId = "888888888888888888";
+  const { customer, service, admin, sessions, product } = await setup(t, {
+    async sendAdminPush(_dir, category, title, body, url, eventKey) {
+      pushes.push({ category, title, body, url, eventKey });
+      return true;
+    }
+  });
+  const notifications = [];
+  await service.discord.provision({
+    ownerId, guildId: "444444444444444444", appId: "555555555555555555",
+    channels: [{ type: 0, name: "raffle-shop", id: "666666666666666666" }],
+    async api(route, method, body) {
+      if (route === "/users/@me/channels") return { id: body.recipient_id === ownerId ? "owner-dm" : "buyer-dm" };
+      if (route === "/channels/owner-dm/messages" && method === "POST") notifications.push(body);
+      return { id: "777777777777777777" };
+    }
+  });
+  await customer("buyer", "/cart", "PUT", { productId: product.id, quantity: 1 });
+  const created = await customer("buyer", "/checkout", "POST", { requestId: "notify-owner", totalCents: product.priceCents });
+  assert.equal(created.status, 200);
+  assert.equal(pushes.length, 0);
+  assert.equal(notifications.length, 0);
+  const session = [...sessions.values()][0];
+  const event = { type: "checkout.session.completed", data: { object: {
+    ...session, status: "complete", payment_status: "paid", url: null
+  } } };
+  await Promise.all([service.onStripeEvent(event), service.onStripeEvent(event)]);
+  for (let i = 0; i < 30 && (!pushes.length || !notifications.length); i++) await new Promise(resolve => setTimeout(resolve, 5));
+  await service.sweep();
+  assert.equal(pushes.length, 1);
+  assert.equal(notifications.length, 1);
+  assert.equal(pushes[0].category, "newOrders");
+  assert.equal(pushes[0].url, "/raffle-shop-admin.html#orders");
+  assert.match(notifications[0].content, /New Raffle Shop purchase/);
+  assert.match(notifications[0].content, /\$5\.00.*Elite Trainer Box/);
+  assert.doesNotMatch(JSON.stringify([pushes, notifications]), /buyer@example\.test/);
+  assert.equal((await admin()).data.orders[0].status, "paid");
 });
