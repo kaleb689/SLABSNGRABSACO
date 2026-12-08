@@ -12,9 +12,11 @@
     paused:"Paused",pending:"Awaiting first scan",not_configured:"Missing configuration"
   };
   const reasonText={
-    authentication_failed:"Authentication failed — verify this inbox's app password.",
+    authentication_failed:"The provider rejected the IMAP sign-in. Check that the selected provider, primary mailbox address and IMAP permission match the working connection.",
+    provider_throttled:"The provider is limiting requests from the server. Wait before testing again.",
+    provider_access_restricted:"The provider reported an access restriction for this IMAP connection.",
     connection_timeout:"Connection timed out — check provider availability and IMAP settings.",
-    connection_closed:"Inbox connection closed before the scan finished. Try Test connection. If it repeats, verify Gmail IMAP and the app password in Render.",
+    connection_closed:"The provider closed the connection before the IMAP test or scan finished.",
     tls_failed:"Secure IMAP connection failed.",
     dns_failed:"IMAP host could not be reached.",
     unsupported_provider:"This provider is not supported.",

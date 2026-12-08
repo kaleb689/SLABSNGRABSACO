@@ -31,3 +31,12 @@ test('additional saved email logins are included once and inherit the signup cut
  assert.equal(mailboxes[0].password, 'new app password');
  assert.ok(mailboxes.every(box => box.signedUpAt === '2026-09-01T00:00:00Z'));
 });
+
+test("provider restrictions take precedence over generic IMAP authentication failures", () => {
+ assert.equal(mailboxFailureReason({ authenticationFailed: true,
+   responseText: "Too many failed login attempts from this IP" }), "provider_throttled");
+ assert.equal(mailboxFailureReason({ authenticationFailed: true, serverResponseCode: "NOPERM",
+   responseText: "private provider response" }), "provider_access_restricted");
+ assert.equal(mailboxFailureReason({ authenticationFailed: true, responseText: "IMAP is disabled" }),
+   "provider_access_restricted");
+});
