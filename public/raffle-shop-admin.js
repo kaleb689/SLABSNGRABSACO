@@ -1,5 +1,7 @@
 import { byId as $, node, money, easternDate, action, link, request } from "./raffle-shop-client.js";
 
+import { groupRaffleWins } from "./raffle-shop-win-groups.js";
+
 const api = "/api/admin/raffle-shop";
 let state;
 let busy = false;
@@ -208,22 +210,14 @@ function renderWins() {
   const drafts = new Map(Array.from($("raffle-wins").querySelectorAll("form[data-win-id]"), form => [
     form.dataset.winId, { product: form.elements.productId, quantity: form.elements.quantity, authorized: form.elements.authorized }
   ]));
-  $("raffle-wins").replaceChildren(...state.wins.map(win => {
-    const card = node("article", undefined, "queue-item");
-    card.append(node("h3", win.item || win.sku || "Product needs review"),
-      node("p", win.retailer + " · " + win.source + " · Received " + easternDate(win.receivedAt)),
+  const root = $("raffle-wins");
+  const open = new Set(Array.from(root.querySelectorAll("details[open][data-win-group]"), details => details.dataset.winGroup));
+  const now = Date.now();
+  function renderWinDetail(win) {
+    const card = node("div", undefined, "queue-item");
+    card.append(node("p", win.source + " · Received " + easternDate(win.receivedAt)),
       node("p", winEmailLabel(win)),
       node("p", win.review ? (win.review.automatic ? "Listed automatically" : win.review.status) : "Inventory expires " + easternDate(win.expiresAt)));
-    if (win.imageUrl) {
-      const image = node("img");
-      image.src = win.imageUrl;
-      image.alt = "Product pictured in Target email";
-      image.width = 120;
-      image.loading = "lazy";
-      card.append(image);
-    }
-    if (win.productUrl) card.append(link("View Target item", win.productUrl));
-    if (!win.item && !win.sku) card.append(node("p", "The scanner could not identify a product name or SKU in this win email."));
     if (Date.parse(win.expiresAt) <= Date.now()) return card;
     if (!win.recipientEmail) {
       card.append(node("p", "A verified recipient email is required before this win can deliver a code phrase."));
@@ -252,8 +246,7 @@ function renderWins() {
       await load();
     }));
     if (!choices.length) {
-      card.append(node("p", "Add the matching shop product and price to make this win available for inventory review."),
-        action("Create shop product", () => startWinProduct(win)), dismiss);
+      card.append(dismiss);
       return card;
     }
     const form = node("form", undefined, "shop-form");
@@ -284,10 +277,52 @@ function renderWins() {
       notify("Win added to shop inventory.");
     });
     if (!win.recipientEmail) form.querySelector("button[type=submit]").disabled = true;
-    card.append(form, ...(!match ? [action("Create shop product", () => startWinProduct(win))] : []), dismiss);
+    card.append(form, dismiss);
+    return card;
+  }
+  root.replaceChildren(...groupRaffleWins(state.wins, state.products).map(group => {
+    const { product, wins, key } = group;
+    const sample = wins.find(win => win.sku || win.verifiedSku) || wins[0];
+    const item = wins.find(win => win.item && !/(?:\.\.\.|…)\s*$/.test(win.item)) || sample;
+    const imageUrl = product?.imageUrl || wins.find(win => win.imageUrl)?.imageUrl;
+    const productUrl = product?.productUrl || wins.find(win => win.productUrl)?.productUrl;
+    const pending = wins.filter(win => !win.review && Date.parse(win.expiresAt) > now).length;
+    const listed = wins.filter(win => win.review?.status === "stocked").length;
+    const summary = [wins.length + (wins.length === 1 ? " win" : " wins")];
+    if (pending) summary.push(pending + " awaiting review");
+    if (listed) summary.push(listed + " added to inventory");
+    if (product) summary.push(money(product.priceCents));
+    const card = node("article", undefined, "queue-item");
+    card.append(node("h3", product?.name || item.item || sample.sku || "Product needs review"),
+      node("p", sample.retailer + " · " + summary.join(" · ")));
+    if (imageUrl) {
+      const image = node("img");
+      image.src = imageUrl;
+      image.alt = "Product image";
+      image.width = 120;
+      image.loading = "lazy";
+      card.append(image);
+    }
+    if (productUrl) card.append(link("View retailer item", productUrl));
+    if (product) {
+      card.append(action("Edit shop listing", () => {
+        catalogForm($("product-form"), "products", product);
+        $("product-form").elements.price.focus();
+      }));
+    } else if (pending) {
+      card.append(action("Create shop listing", () => startWinProduct({
+        ...sample, item: item.item, sku: sample.sku || sample.verifiedSku, imageUrl, productUrl
+      })));
+    }
+    const details = node("details");
+    details.dataset.winGroup = key;
+    details.open = open.has(key);
+    details.append(node("summary", "View " + wins.length + (wins.length === 1 ? " win email" : " win emails")),
+      ...wins.map(renderWinDetail));
+    card.append(details);
     return card;
   }));
-  if (!state.wins.length) $("raffle-wins").append(node("p", "No recognized wins yet."));
+  if (!state.wins.length) root.append(node("p", "No recognized wins yet."));
 }
 
 async function load() {

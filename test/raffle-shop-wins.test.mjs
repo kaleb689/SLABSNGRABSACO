@@ -224,3 +224,25 @@ test("saving a price auto-lists one unexpired, verified exact match and leaves a
   assert.equal(state.wins[1].review, undefined);
   assert.equal(state.wins[2].review, undefined);
 });
+
+test("Admin groups matching raffle images but separates different variants and email records", async () => {
+  const { groupRaffleWins } = await import("../public/raffle-shop-win-groups.js");
+  const image = "https://target.scene7.com/is/image/Target/day";
+  const secondImage = "https://target.scene7.com/is/image/Target/night";
+  const wins = [
+    { id: "email-a", retailer: "Target", item: "Pokémon Trading Card Game: 30t...", imageUrl: image + "?width=100" },
+    { id: "email-b", retailer: "Target", item: "Pokémon Trading Card Game: 30t...", imageUrl: image },
+    { id: "email-c", retailer: "Target", item: "Pokémon Trading Card Game: 30t...", imageUrl: secondImage },
+    { id: "email-d", retailer: "Target", item: "Pokémon Trading Card Game: 30t..." }
+  ];
+  const day = { id: "day", sku: "1012850570", retailer: "Target", imageUrl: image, name: "30th Celebration Day" };
+  const [matched, night, unknown] = groupRaffleWins(wins, [day]);
+  assert.equal(matched.product, day);
+  assert.deepEqual(matched.wins.map(win => win.id), ["email-a", "email-b"]);
+  assert.deepEqual(night.wins.map(win => win.id), ["email-c"]);
+  assert.deepEqual(unknown.wins.map(win => win.id), ["email-d"]);
+  const duplicateImageSku = { id: "night", sku: "1012850572", retailer: "Target", imageUrl: image, name: "30th Celebration Night" };
+  const conflicted = groupRaffleWins(wins.slice(0, 2), [day, duplicateImageSku]);
+  assert.equal(conflicted.length, 2);
+  assert.ok(conflicted.every(group => !group.product));
+});
