@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { nextDayEasternExpiration, isShopAllocationAvailable } from "./raffle-shop-expiration.js";
 import { quoteRaffleProduct } from "./raffle-shop-pricing.js";
 
@@ -61,12 +61,24 @@ export function emailAllocationMatches(unit, product, win) {
     win.productIds?.length === 1 && win.productIds[0] === product.id;
 }
 
+export function fulfillmentEmailKey(email) {
+  return createHash("sha256").update("raffle-fulfillment-recipient:").update(String(email || "").trim().toLowerCase()).digest("hex");
+}
+
+export function winPhraseEnvelope(state, win) {
+  if (!win?.recipientEmail) return null;
+  if (win.fulfillmentPhrase) return { envelope: win.fulfillmentPhrase, scope: win.id };
+  const scope = "email:" + fulfillmentEmailKey(win.recipientEmail);
+  const envelope = state.fulfillmentByEmail?.[scope.slice(6)];
+  return envelope ? { envelope, scope } : null;
+}
+
 function sellableUnits(state, now) {
   const products = new Map(state.products.map(product => [product.id, product]));
   const wins = new Map((state.wins || []).map(win => [win.id, win]));
   return state.allocations.filter(unit => isShopAllocationAvailable(unit, now) &&
     emailAllocationMatches(unit, products.get(unit.productId), wins.get(unit.sourceId)) &&
-    (unit.source !== "linked-imap" || Boolean(wins.get(unit.sourceId)?.fulfillmentPhrase && wins.get(unit.sourceId)?.recipientEmail)));
+    (unit.source !== "linked-imap" || Boolean(winPhraseEnvelope(state, wins.get(unit.sourceId)))));
 }
 
 export function shopCatalog(state, now = Date.now()) {

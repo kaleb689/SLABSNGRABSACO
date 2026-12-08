@@ -9,7 +9,7 @@ import { registerRaffleShop } from "../raffle-shop.js";
 import { nextDayEasternExpiration } from "../raffle-shop-expiration.js";
 import { readAllocationManifest } from "../raffle-shop-imap.js";
 import { createShopStore, importShopAllocation, shopCatalog } from "../raffle-shop-store.js";
-import { createPhraseCodec } from "../raffle-shop-fulfillment.js";
+import { createPhraseCodec, importEmailPhrases } from "../raffle-shop-fulfillment.js";
 
 const linkedAt = "2026-10-01T00:00:00.000Z";
 const accounts = [
@@ -222,9 +222,16 @@ test("checkout keeps Heavy Hitters and UPC purchases tied to their own win email
   assert.equal((await approve("heavy-win", heavy.id)).status, 200);
   assert.equal((await admin()).data.allocations.find(unit => unit.sourceId === "heavy-win").status, "awaiting-phrase");
   const fulfill = (win, fulfillmentPhrase) => admin("/wins/" + win + "/fulfillment", "PUT", { fulfillmentPhrase });
-  assert.equal((await fulfill("upc-win", "demo UPC phrase")).status, 200);
-  assert.equal((await fulfill("heavy-win", "demo Heavy Hitters phrase")).status, 200);
-  assert.doesNotMatch(JSON.stringify((await store.read()).wins), /demo (?:UPC|Heavy Hitters) phrase/);
+  const codec = createPhraseCodec("test-only-raffle-key");
+  const bulk = "upc-inbox@example.test:demo UPC phrase\nheavy-inbox@example.test:demo Heavy Hitters phrase\n" +
+    "HEAVY-INBOX@example.test:demo Heavy Hitters phrase\nfuture-inbox@example.test:future win phrase";
+  const imported = await store.change(state => importEmailPhrases(state, bulk, codec));
+  assert.deepEqual(imported, { added: 3, unchanged: 0, conflicts: 0, matchingWins: 2 });
+  const repeated = await store.change(state => importEmailPhrases(state, bulk, codec));
+  assert.equal(repeated.unchanged, 3);
+  const changed = await store.change(state => importEmailPhrases(state, "heavy-inbox@example.test:wrong replacement phrase", codec));
+  assert.equal(changed.conflicts, 1);
+  assert.doesNotMatch(JSON.stringify(await store.read()), /demo (?:UPC|Heavy Hitters) phrase/);
   assert.doesNotMatch(JSON.stringify((await admin()).data), /demo (?:UPC|Heavy Hitters) phrase|fulfillmentPhrase/);
   const deliveries = [];
   await service.discord.provision({
