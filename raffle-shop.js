@@ -6,12 +6,13 @@ import {
 import { createShopDiscord } from "./raffle-shop-discord.js";
 import { createShopMailbox } from "./raffle-shop-imap.js";
 import { createLinkedWinScanner, approveRaffleWin } from "./raffle-shop-wins.js";
+import { createPhraseCodec, saveWinFulfillment } from "./raffle-shop-fulfillment.js";
 
 const sessionEvents = new Set(["checkout.session.completed", "checkout.session.expired"]);
 const hasAccess = account => account?.id && account.id !== "demo" && !account.disabled;
 
 export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin, dataDir, baseUrl, getAccounts,
-  getWinSources = async () => [], runTimers = true }) {
+  getWinSources = async () => [], phraseCodec = createPhraseCodec(), runTimers = true }) {
   const store = createShopStore(dataDir);
   const mailbox = createShopMailbox(store);
   const winScanner = createLinkedWinScanner({ store, getSources: getWinSources });
@@ -58,7 +59,7 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
       return cartQuote(state, accountId);
     });
   }
-  const discord = createShopDiscord({ store, baseUrl, findAccount, updateCart, getOrders,
+  const discord = createShopDiscord({ store, phraseCodec, baseUrl, findAccount, updateCart, getOrders,
     getCart: async accountId => cartQuote(await store.read(), accountId) });
 
   function serializeOrder(id, job) {
@@ -233,7 +234,10 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
   }));
 
   const recentWins = state => (state.wins || []).slice().sort((a, b) => b.receivedAt - a.receivedAt).slice(0, 200)
-    .map(({ accountId, messageIdentity, ...win }) => ({ ...win, source: accountId ? "Linked customer mailbox" : "Operator mailbox" }));
+    .map(({ accountId, messageIdentity, fulfillmentPhrase, ...win }) => ({
+      ...win, fulfillmentConfigured: Boolean(fulfillmentPhrase),
+      source: accountId ? "Linked customer mailbox" : "Operator mailbox"
+    }));
   app.get(admin + "/wins/status", requireAdmin, route(async req => {
     const linkedMailbox = winScanner.status();
     return { linkedMailbox, ...(String(linkedMailbox.revision) !== req.query.revision
@@ -263,6 +267,10 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
         if (Date.parse(row.expiresAt) <= Date.now()) return { ...row, status: "expired" };
         if (!emailAllocationMatches(row, productsById.get(row.productId), winsById.get(row.sourceId))) {
           return { ...row, status: "review" };
+        }
+        const win = winsById.get(row.sourceId);
+        if (row.source === "linked-imap" && (!win?.fulfillmentPhrase || !win.recipientEmail)) {
+          return { ...row, status: "awaiting-phrase" };
         }
         return row;
       }),
@@ -304,8 +312,15 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
     else throw new ShopError("Expired stock cannot be returned to sale.", 409);
     return item;
   })));
-  app.post(admin + "/wins/:id/review", requireAdmin, route(req =>
-    store.change(state => approveRaffleWin(state, req.params.id, req.body || {}))));
+  app.post(admin + "/wins/:id/review", requireAdmin, route(req => store.change(state => {
+    const review = approveRaffleWin(state, req.params.id, req.body || {});
+    if (req.body?.fulfillmentPhrase) {
+      saveWinFulfillment(state, state.wins.find(win => win.id === req.params.id), req.body.fulfillmentPhrase, phraseCodec);
+    }
+    return review;
+  })));
+  app.put(admin + "/wins/:id/fulfillment", requireAdmin, route(req => store.change(state =>
+    saveWinFulfillment(state, state.wins?.find(win => win.id === req.params.id), req.body?.fulfillmentPhrase, phraseCodec))));
   app.post(admin + "/wins/sync", requireAdmin, route(() => {
     void winScanner.sync().catch(error => console.error("Raffle Shop linked scan failed:", error.name));
     return winScanner.status();

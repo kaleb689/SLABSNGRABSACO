@@ -135,7 +135,7 @@ function renderInventory() {
   $("inventory").replaceChildren(...all.slice(inventoryPage * perPage, (inventoryPage + 1) * perPage).map(item => {
     const card = node("article", undefined, "queue-item");
     const product = products.get(item.productId);
-    card.append(node("strong", (product?.sku || item.productId) + " · " + (item.status === "review" ? "SKU review required" : item.status)),
+    card.append(node("strong", (product?.sku || item.productId) + " · " + (item.status === "review" ? "SKU review required" : item.status === "awaiting-phrase" ? "Awaiting fulfillment phrase" : item.status)),
       node("p", item.source + " · " + item.sourceId + " · Expires " + easternDate(item.expiresAt)));
     if (item.status === "available" || item.status === "removed" && Date.parse(item.expiresAt) > Date.now()) {
       card.append(action(item.status === "available" ? "Remove unit" : "Restore unit", () => void run(async () => {
@@ -224,7 +224,25 @@ function renderWins() {
     }
     if (win.productUrl) card.append(link("View Target item", win.productUrl));
     if (!win.item && !win.sku) card.append(node("p", "The scanner could not identify a product name or SKU in this win email."));
-    if (win.review || Date.parse(win.expiresAt) <= Date.now()) return card;
+    if (Date.parse(win.expiresAt) <= Date.now()) return card;
+    if (!win.recipientEmail) {
+      card.append(node("p", "A verified recipient email is required before this win can deliver a code phrase."));
+    }
+    if (win.review) {
+      const units = state.allocations.filter(item => item.source === "linked-imap" && item.sourceId === win.id);
+      if (win.recipientEmail && win.review.status === "stocked" && units.length === 1 &&
+          ["available", "awaiting-phrase"].includes(units[0].status)) {
+        const form = node("form", undefined, "shop-form");
+        control(form, "Fulfillment code phrase", "fulfillmentPhrase", { type: "password", maxlength: 160, autocomplete: "new-password" });
+        submit(form, win.fulfillmentConfigured ? "Replace phrase" : "Save phrase", async fields => {
+          await request(api + "/wins/" + win.id + "/fulfillment", "PUT", { fulfillmentPhrase: fields.get("fulfillmentPhrase") });
+          await load();
+          notify("Fulfillment phrase saved for this win.");
+        });
+        card.append(form);
+      }
+      return card;
+    }
     const products = state.products.filter(product => product.retailer.localeCompare(win.retailer, undefined, { sensitivity: "base" }) === 0);
     const match = win.sku ? products.find(product => product.sku === win.sku)
       : products.find(product => win.productIds.length === 1 && win.productIds[0] === product.id);
@@ -252,15 +270,20 @@ function renderWins() {
     if (!win.sku && win.productIds?.length !== 1) {
       control(form, "Verify exact SKU from the win email or item page", "verifiedSku", { maxlength: 64 });
     }
-    control(form, "Authorized units", "quantity", { type: "number", min: 1, max: 1000, step: 1, value: draft?.quantity.value ?? 1 });
+    control(form, "Authorized units", "quantity", { type: "number", min: 1, max: 1, step: 1, value: 1 });
+    if (win.recipientEmail) {
+      control(form, "Fulfillment code phrase", "fulfillmentPhrase", { type: "password", maxlength: 160, autocomplete: "new-password" });
+    }
     control(form, "I have permission to sell this stock", "authorized", { type: "checkbox",
       value: draft?.authorized.checked && draft.product.value === productField.value });
     submit(form, "Add to inventory", async fields => {
       await request(api + "/wins/" + win.id + "/review", "POST", { productId: fields.get("productId"),
-        quantity: Number(fields.get("quantity")), verifiedSku: fields.get("verifiedSku"), authorized: fields.has("authorized") });
+        quantity: Number(fields.get("quantity")), verifiedSku: fields.get("verifiedSku"),
+        fulfillmentPhrase: fields.get("fulfillmentPhrase"), authorized: fields.has("authorized") });
       await load();
       notify("Win added to shop inventory.");
     });
+    if (!win.recipientEmail) form.querySelector("button[type=submit]").disabled = true;
     card.append(form, ...(!match ? [action("Create shop product", () => startWinProduct(win))] : []), dismiss);
     return card;
   }));

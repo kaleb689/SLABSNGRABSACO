@@ -65,7 +65,8 @@ function sellableUnits(state, now) {
   const products = new Map(state.products.map(product => [product.id, product]));
   const wins = new Map((state.wins || []).map(win => [win.id, win]));
   return state.allocations.filter(unit => isShopAllocationAvailable(unit, now) &&
-    emailAllocationMatches(unit, products.get(unit.productId), wins.get(unit.sourceId)));
+    emailAllocationMatches(unit, products.get(unit.productId), wins.get(unit.sourceId)) &&
+    (unit.source !== "linked-imap" || Boolean(wins.get(unit.sourceId)?.fulfillmentPhrase && wins.get(unit.sourceId)?.recipientEmail)));
 }
 
 export function shopCatalog(state, now = Date.now()) {
