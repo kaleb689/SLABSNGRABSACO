@@ -1779,8 +1779,8 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
       adminProfilesChannelId = adminChannels.find(item => item.type === 0 && normalizeName(item.name) === "adminprofiles")?.id || null;
       lapseChecklistRuntime = { api, adminChannelId: adminProfilesChannelId || adminChannelId };
       for (const adminChannel of adminChannels) {
-        // A private app-messages channel is owner-only, not staff-readable.
-        if (normalizeName(adminChannel.name) === "appmessages") continue;
+        // Owner-only channels manage their own permissions.
+        if (["appmessages", "rafflecontrols"].includes(normalizeName(adminChannel.name))) continue;
         const expected = [2, 13].includes(adminChannel.type) ? [
           { id: guildId, type: 0, deny: "1024" },
           { id: staffRoleId, type: 0, allow: "3146752" },
@@ -1791,6 +1791,15 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
           await api(`/channels/${adminChannel.id}`, "PATCH", {
             permission_overwrites: expected
           });
+        }
+      }
+      if (raffleShop?.status().ready) {
+        try {
+          const controlsChannelId = await raffleShop.provisionControls({ api, guildId, appId, ownerId, adminCategory, channels });
+          discordCommunityStatus.raffleShop = raffleShop.status();
+          console.log("Raffle Shop private controls ready:", controlsChannelId);
+        } catch (error) {
+          console.error("Raffle Shop private controls provisioning:", error.message);
         }
       }
       let actionNeeded = adminChannels.find(item => item.type === 0 && normalizeName(item.name) === "actionneeded");

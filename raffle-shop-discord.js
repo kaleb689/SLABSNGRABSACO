@@ -77,7 +77,10 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
   const dmInFlight = new Set();
   let removalsInFlight = false;
   const shopUrl = baseUrl + "/target-raffle-club.html";
-  const status = () => discord ? { ready: true, guildId: discord.guildId, channelId: discord.channelId } : { ready: false };
+  const status = () => discord ? {
+    ready: true, guildId: discord.guildId, channelId: discord.channelId,
+    ...(discord.controlsChannelId ? { controlsChannelId: discord.controlsChannelId } : {})
+  } : { ready: false };
   function newView(userId) {
     const now = Date.now();
     for (const [key, value] of views) if (now - value.createdAt > 1800000) views.delete(key);
@@ -102,28 +105,70 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
       embeds: [{ title: "Raffle Shop", color: 0x5865f2,
         description: "Browse products, check prices and availability, and manage your cart. Link Discord to your SLABSNGRABSACO account to buy and view your orders." }],
       components: [row(button("Browse store", "open", 1),
-        { type: 2, style: 5, label: "Open shop website", url: shopUrl },
-        button("Set shop quantity", "owner-quantity"))],
+        { type: 2, style: 5, label: "Open shop website", url: shopUrl })],
       allowed_mentions: allowedMentions
     };
-    const route = "/channels/" + channel.id + "/messages";
-    const existing = (await store.read()).panel;
-    if (existing?.channelId === channel.id) {
+    await savePanel(context.api, channel.id, "panel", "raffle-shop-panel", payload);
+    discord = { ...context, channelId: channel.id,
+      controlsChannelId: discord?.guildId === context.guildId ? discord.controlsChannelId : undefined };
+    return true;
+  }
+
+  async function savePanel(api, channelId, key, nonce, payload) {
+    const route = "/channels/" + channelId + "/messages";
+    const existing = (await store.read())[key];
+    if (existing?.channelId === channelId) {
       try {
-        await context.api(route + "/" + existing.messageId, "PATCH", payload);
-        discord = { ...context, channelId: channel.id };
-        return true;
+        await api(route + "/" + existing.messageId, "PATCH", payload);
+        return;
       } catch (error) {
         if (!/HTTP 404/.test(error.message)) throw error;
       }
     }
-    const sent = await context.api(route, "POST", { ...payload, nonce: "raffle-shop-panel", enforce_nonce: true });
-    await store.change(state => (state.panel = { channelId: channel.id, messageId: sent.id }));
-    discord = { ...context, channelId: channel.id };
-    return true;
+    const sent = await api(route, "POST", { ...payload, nonce, enforce_nonce: true });
+    await store.change(state => (state[key] = { channelId, messageId: sent.id }));
+  }
+
+  async function provisionControls({ api, guildId, appId, ownerId, adminCategory, channels }) {
+    if (!adminCategory?.id || !snowflake(ownerId) || !snowflake(appId) || discord?.guildId !== guildId) {
+      throw new Error("The private raffle controls require the Admin Only category and store.");
+    }
+    const name = "raffle-controls";
+    const overwrites = [
+      { id: guildId, type: 0, deny: "1024" },
+      { id: appId, type: 1, allow: "68624" },
+      { id: ownerId, type: 1, allow: "68608" }
+    ];
+    const permissionMatches = channel => channel.parent_id === adminCategory.id &&
+      channel.permission_overwrites?.length === overwrites.length &&
+      overwrites.every(expected => channel.permission_overwrites.some(entry =>
+        entry.id === expected.id && Number(entry.type) === expected.type &&
+        String(entry.allow || "0") === (expected.allow || "0") &&
+        String(entry.deny || "0") === (expected.deny || "0")));
+    let channel = channels.find(item => item.type === 0 && item.name === name && item.parent_id === adminCategory.id);
+    if (!channel) {
+      channel = await api("/guilds/" + guildId + "/channels", "POST", {
+        name, type: 0, parent_id: adminCategory.id, permission_overwrites: overwrites,
+        topic: "Private controls for the Raffle Shop."
+      });
+    } else if (!permissionMatches(channel)) {
+      await api("/channels/" + channel.id, "PATCH", { permission_overwrites: overwrites });
+    }
+    const checked = await api("/channels/" + channel.id);
+    if (!permissionMatches(checked)) throw new Error("Could not verify private raffle controls permissions.");
+    await savePanel(api, channel.id, "controlsPanel", "raffle-controls-panel", {
+      embeds: [{ title: "Raffle Shop controls", color: 0x5865f2,
+        description: "Set how many units are listed for a SKU. Use 0 to pause sales or ALL to list all eligible units." }],
+      components: [row(button("Set shop quantity", "owner-quantity", 1),
+        { type: 2, style: 5, label: "Open Raffle Shop Admin", url: baseUrl + "/raffle-shop-admin.html" })],
+      allowed_mentions: allowedMentions
+    });
+    discord.controlsChannelId = channel.id;
+    return channel.id;
   }
   async function handle(d) {
-    if (!discord || d.guild_id !== discord.guildId || d.channel_id !== discord.channelId) return false;
+    if (!discord || d.guild_id !== discord.guildId ||
+        (d.channel_id !== discord.channelId && d.channel_id !== discord.controlsChannelId)) return false;
     const userId = String(d.member?.user?.id || "");
     if (!snowflake(userId)) return false;
     const [, action, viewId, productId] = String(d.data.custom_id).split(":");
@@ -143,6 +188,9 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
     try {
       if (action === "owner-quantity" || action === "owner-quantity-submit") {
         if (userId !== discord.ownerId) return await reply("Only the Discord server owner can change shop quantities.");
+        if (d.channel_id !== discord.controlsChannelId) {
+          return await reply("Use the private raffle controls in Admin Only.");
+        }
         if (action === "owner-quantity") return await respond(9, {
           title: "Set shop quantity", custom_id: "raffleshop:owner-quantity-submit",
           components: [
@@ -164,6 +212,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
           throw error;
         }
       }
+      if (d.channel_id !== discord.channelId) return false;
       const view = action === "open" ? newView(userId) : views.get(viewId);
       if (!view || view.userId !== userId || Date.now() - view.createdAt > 1800000) {
         return await reply("This store view expired. Open the store again.");
@@ -318,5 +367,5 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
       dmInFlight.delete(order.id);
     }
   }
-  return { provision, handle, fulfill, notifyOwnerPaid, notifyRemovedStock, status };
+  return { provision, provisionControls, handle, fulfill, notifyOwnerPaid, notifyRemovedStock, status };
 }

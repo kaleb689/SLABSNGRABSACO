@@ -297,18 +297,34 @@ test("posted quantities cap purchases and notify only the owner of each removed 
   const callbacks = [];
   const recipients = [];
   const guildId = "444444444444444444", appId = "555555555555555555", channel = "666666666666666666";
-  await service.discord.provision({ ownerId, guildId, appId, channels: [{ id: channel, type: 0, name: "raffle-shop" }],
-    async api(route, method, body) {
-      if (route.startsWith("/interactions/")) callbacks.push(body);
-      if (route === "/users/@me/channels") {
-        recipients.push(body.recipient_id);
-        return { id: "owner-dm" };
-      }
-      if (route === "/channels/owner-dm/messages") messages.push(body.content);
-      return { id: "777777777777777777" };
+  const controls = "777777777777777777", adminCategory = { id: "999999999999999999" };
+  let created;
+  const panels = new Map();
+  const api = async (route, method, body) => {
+    if (route === "/guilds/" + guildId + "/channels" && method === "POST") {
+      created = { id: controls, ...body };
+      return created;
     }
-  });
-  const action = (user, quantity) => service.discord.handle({ guild_id: guildId, channel_id: channel,
+    if (route === "/channels/" + controls && !method) return created;
+    if (route.startsWith("/interactions/")) callbacks.push(body);
+    if (route === "/users/@me/channels") {
+      recipients.push(body.recipient_id);
+      return { id: "owner-dm" };
+    }
+    if (route === "/channels/owner-dm/messages") messages.push(body.content);
+    if (route === "/channels/" + channel + "/messages" || route === "/channels/" + controls + "/messages") {
+      panels.set(route, body);
+    }
+    return { id: "777777777777777778" };
+  };
+  const channels = [{ id: channel, type: 0, name: "raffle-shop" }];
+  await service.discord.provision({ ownerId, guildId, appId, channels, api });
+  await service.discord.provisionControls({ ownerId, guildId, appId, channels, api, adminCategory });
+  assert.equal(created.parent_id, adminCategory.id);
+  assert.ok(created.permission_overwrites.some(row => row.id === guildId && row.deny === "1024"));
+  assert.doesNotMatch(JSON.stringify(panels.get("/channels/" + channel + "/messages")), /Set shop quantity/);
+  assert.match(JSON.stringify(panels.get("/channels/" + controls + "/messages")), /Set shop quantity/);
+  const action = (user, quantity, channelId = controls) => service.discord.handle({ guild_id: guildId, channel_id: channelId,
     member: { user: { id: user } }, id: "test", token: "token", data: {
       custom_id: "raffleshop:owner-quantity-submit", components: [
         { components: [{ custom_id: "sku", value: product.sku }] },
@@ -318,6 +334,8 @@ test("posted quantities cap purchases and notify only the owner of each removed 
   await action(accounts[0].discordUserId, "3");
   assert.match(callbacks.at(-1).data.content, /Only the Discord server owner/);
   assert.equal((await http("raffle-shop/catalog")).data.products[0].available, 10);
+  await action(ownerId, "3", channel);
+  assert.match(callbacks.at(-1).data.content, /private raffle controls/);
   await action(ownerId, "3");
   assert.match(callbacks.at(-1).data.content, /3 of 10/);
   for (let i = 0; i < 30 && (await store.read()).removalNotices?.length; i++) await new Promise(resolve => setTimeout(resolve, 5));
