@@ -1,12 +1,13 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import express from "express";
 import {
   createShopStore, shopCatalog, shopId, snowflake, saveShopSetting, importShopAllocation,
-  reserveShopOrder, applyShopSession, emailAllocationMatches, publicShopOrder, ShopError, purchaseType
+  reserveShopOrder, applyShopSession, emailAllocationMatches, winPhraseEnvelope, publicShopOrder, ShopError, purchaseType
 } from "./raffle-shop-store.js";
 import { createShopDiscord } from "./raffle-shop-discord.js";
 import { createShopMailbox } from "./raffle-shop-imap.js";
 import { createLinkedWinScanner, approveRaffleWin } from "./raffle-shop-wins.js";
-import { createPhraseCodec, saveWinFulfillment } from "./raffle-shop-fulfillment.js";
+import { createPhraseCodec, importEmailPhrases, saveWinFulfillment } from "./raffle-shop-fulfillment.js";
 
 const sessionEvents = new Set(["checkout.session.completed", "checkout.session.expired"]);
 const hasAccess = account => account?.id && account.id !== "demo" && !account.disabled;
@@ -235,7 +236,7 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
 
   const recentWins = state => (state.wins || []).slice().sort((a, b) => b.receivedAt - a.receivedAt).slice(0, 200)
     .map(({ accountId, messageIdentity, fulfillmentPhrase, ...win }) => ({
-      ...win, fulfillmentConfigured: Boolean(fulfillmentPhrase),
+      ...win, fulfillmentConfigured: Boolean(winPhraseEnvelope(state, { ...win, fulfillmentPhrase })),
       source: accountId ? "Linked customer mailbox" : "Operator mailbox"
     }));
   app.get(admin + "/wins/status", requireAdmin, route(async req => {
@@ -269,7 +270,7 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
           return { ...row, status: "review" };
         }
         const win = winsById.get(row.sourceId);
-        if (row.source === "linked-imap" && (!win?.fulfillmentPhrase || !win.recipientEmail)) {
+        if (row.source === "linked-imap" && !winPhraseEnvelope(state, win)) {
           return { ...row, status: "awaiting-phrase" };
         }
         return row;
@@ -319,6 +320,30 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
     }
     return review;
   })));
+  const phraseUpload = express.text({ type: "text/plain", limit: "160kb" });
+  app.post(admin + "/fulfillment/import", requireAdmin, phraseUpload, route(req => {
+    if (typeof req.body !== "string") throw new ShopError("Upload a plain-text email and phrase list.");
+    return store.change(state => importEmailPhrases(state, req.body, phraseCodec));
+  }));
+  app.post("/api/raffle-shop/fulfillment/import-once", (req, res, next) => {
+    const expectedHash = process.env.RAFFLE_PHRASE_IMPORT_TOKEN_HASH || "";
+    const token = req.get("authorization")?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+    if (!token || !/^[a-f0-9]{64}$/.test(expectedHash) ||
+        !timingSafeEqual(createHash("sha256").update(token).digest(), Buffer.from(expectedHash, "hex"))) {
+      return res.sendStatus(404);
+    }
+    next();
+  }, phraseUpload, route(req => {
+    const expectedBody = process.env.RAFFLE_PHRASE_IMPORT_BODY_HASH;
+    if (!expectedBody || typeof req.body !== "string" ||
+        createHash("sha256").update(req.body).digest("hex") !== expectedBody) throw new ShopError("Import does not match the authorized file.");
+    return store.change(state => {
+      if (state.phraseImportReceipt?.digest === expectedBody) return state.phraseImportReceipt.result;
+      const result = importEmailPhrases(state, req.body, phraseCodec);
+      state.phraseImportReceipt = { digest: expectedBody, result };
+      return result;
+    });
+  }));
   app.put(admin + "/wins/:id/fulfillment", requireAdmin, route(req => store.change(state =>
     saveWinFulfillment(state, state.wins?.find(win => win.id === req.params.id), req.body?.fulfillmentPhrase, phraseCodec))));
   app.post(admin + "/wins/sync", requireAdmin, route(() => {

@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { ShopError, emailAllocationMatches } from "./raffle-shop-store.js";
+import { ShopError, emailAllocationMatches, fulfillmentEmailKey, winPhraseEnvelope } from "./raffle-shop-store.js";
 
 export function createPhraseCodec(secret = process.env.SUBMISSION_ENCRYPTION_KEY) {
   function key() {
@@ -50,13 +50,49 @@ export function paidWinPhrases(state, order, codec) {
       const unit = units.get(id);
       if (!unit || unit.source !== "linked-imap" || delivered.has(id)) continue;
       const win = wins.get(unit.sourceId);
-      if (!win?.fulfillmentPhrase) continue;
+      const bound = winPhraseEnvelope(state, win);
+      if (!bound) continue;
       if (!win.recipientEmail || unit.orderId !== order.id || unit.status !== "sold" || unit.productId !== line.productId ||
           !emailAllocationMatches(unit, { id: line.productId, sku: line.sku }, win)) {
         throw new Error("Raffle fulfillment allocation mismatch");
       }
-      entries.push({ id, pair: win.recipientEmail + ":" + codec.open(win.fulfillmentPhrase, win.id) });
+      entries.push({ id, pair: win.recipientEmail + ":" + codec.open(bound.envelope, bound.scope) });
     }
   }
   return entries;
+}
+
+
+export function importEmailPhrases(state, body, codec) {
+  const pairs = new Map();
+  for (const line of body.replace(/^\uFEFF/, "").split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const separator = line.indexOf(":");
+    const email = line.slice(0, separator).trim().toLowerCase();
+    const phrase = line.slice(separator + 1).trim();
+    if (separator < 1 || email.length > 254 || !/^[^\s<>@:`]+@[^\s<>@:`]+\.[^\s<>@:`]+$/.test(email) ||
+        !phrase || phrase.length > 160 || /[\p{Cc}`]/u.test(phrase)) {
+      throw new ShopError("The import contains an invalid email or code phrase.");
+    }
+    if (pairs.has(email) && pairs.get(email) !== phrase) throw new ShopError("The import contains conflicting phrases for an email.");
+    pairs.set(email, phrase);
+  }
+  if (!pairs.size || pairs.size > 5000) throw new ShopError("Upload between 1 and 5,000 distinct email and phrase pairs.");
+  state.fulfillmentByEmail ||= {};
+  let added = 0, unchanged = 0, conflicts = 0;
+  for (const [email, phrase] of pairs) {
+    const key = fulfillmentEmailKey(email);
+    const scope = "email:" + key;
+    const existing = state.fulfillmentByEmail[key];
+    if (existing) {
+      if (codec.open(existing, scope) === phrase) unchanged++;
+      else conflicts++;
+      continue;
+    }
+    state.fulfillmentByEmail[key] = codec.seal(phrase, scope);
+    added++;
+  }
+  const matchingWins = (state.wins || []).filter(win => win.recipientEmail &&
+    pairs.has(win.recipientEmail.trim().toLowerCase())).length;
+  return { added, unchanged, conflicts, matchingWins };
 }
