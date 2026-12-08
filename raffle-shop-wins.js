@@ -7,15 +7,40 @@ import { importShopAllocation, ShopError } from "./raffle-shop-store.js";
 const day = 86400000;
 const mailboxDeadlineMs = 75000;
 
+function targetProductSku(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol === "https:" && /^(?:[a-z0-9-]+\.)*target\.com$/i.test(url.hostname)) {
+      return url.pathname.match(/\/-\/A-(\d{8,10})(?:\/|$)/i)?.[1] || "";
+    }
+  } catch {}
+  return "";
+}
+
+function targetProductSkuFromHref(href) {
+  const link = href.replace(/&amp;/gi, "&");
+  const directSku = targetProductSku(link);
+  if (directSku) return directSku;
+  // Some email links include an encoded product URL in a query parameter.
+  // Read only the embedded URL and leave the enclosing link untouched.
+  try {
+    const embeddedSkus = new Set();
+    for (const value of new URL(link).searchParams.values()) {
+      const sku = targetProductSku(value);
+      if (sku) embeddedSkus.add(sku);
+    }
+    return embeddedSkus.size === 1 ? embeddedSkus.keys().next().value : "";
+  } catch {
+    return "";
+  }
+}
+
 function targetProductLinks(html) {
   const matches = new Map();
   for (const anchor of String(html || "").slice(0, 200000).matchAll(
     /<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi
   )) {
-    let url;
-    try { url = new URL(anchor[1]); } catch { continue; }
-    if (url.protocol !== "https:" || !/^(?:[a-z0-9-]+\.)*target\.com$/i.test(url.hostname)) continue;
-    const sku = url.pathname.match(/\/-\/A-(\d{8,10})(?:\/|$)/i)?.[1];
+    const sku = targetProductSkuFromHref(anchor[1]);
     if (!sku) continue;
     const alt = anchor[2].match(/<img\b[^>]*\balt\s*=\s*["']([^"']+)["']/i)?.[1];
     const visible = anchor[2].replace(/<[^>]+>/g, " ").replace(/&amp;/gi, "&").replace(/&nbsp;/gi, " ").trim();
@@ -138,12 +163,14 @@ export function createLinkedWinScanner({ store, getSources }) {
   async function scan() {
     const sources = await getSources();
     const { products } = await store.read();
-    const result = { mailboxes: sources.length, scanned: 0, wins: 0, updated: 0, failures: {}, scannedAt: null };
+    const result = { mailboxes: sources.length, scanned: 0, wins: 0, updated: 0, failures: {},
+      failedInboxes: [], scannedAt: null };
     progress = { completed: 0, total: sources.length };
     let cursor = 0;
     async function worker() {
       while (cursor < sources.length) {
-        const source = sources[cursor++];
+        const index = cursor++;
+        const source = sources[index];
         try {
           let matches;
           try {
@@ -152,6 +179,10 @@ export function createLinkedWinScanner({ store, getSources }) {
           } catch (failure) {
             const reason = mailboxFailureReason(failure);
             result.failures[reason] = (result.failures[reason] || 0) + 1;
+            result.failedInboxes.push({
+              label: source.label?.slice(0, 254) || (source.accountId ? "Linked customer inbox " : "Operator inbox ") + (index + 1),
+              reason
+            });
             continue;
           }
           if (!matches.length) continue;

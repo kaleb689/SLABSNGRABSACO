@@ -6,7 +6,7 @@
   <title>Raffle Shop Admin | SLABSNGRABSACO</title>
   <link rel="stylesheet" href="/target-raffle-club.css">
   <link rel="stylesheet" href="/raffle-shop.css">
-  <script type="module" src="/raffle-shop-admin.js?v=3"></script>
+  <script type="module" src="/raffle-shop-admin.js?v=4"></script>
 </head>
 <body>
   <header class="top">
@@ -36,6 +36,7 @@
       <section class="queue-panel">
         <h2>Raffle wins from linked inboxes</h2>
         <p id="win-scan-status" role="status"></p>
+        <ul id="win-scan-failures" hidden></ul>
         <button id="scan-wins" class="secondary" type="button">Scan linked inboxes</button>
         <div id="raffle-wins" class="queue-list"></div>
       </section>

@@ -45774,7 +45774,7 @@ async function getRaffleWinSources() {
   for (const inbox of operatorInboxes) {
     if (!inbox.enabled || !inbox.password || seen.has(inbox.email)) continue;
     seen.add(inbox.email);
-    sources.push({ client: () => shippingMailboxClient(inbox) });
+    sources.push({ label: inbox.label || inbox.email, client: () => shippingMailboxClient(inbox) });
   }
   for (const account of accounts) {
     if (!account.id || account.id === "demo" || account.disabled) continue;

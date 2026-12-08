@@ -93,3 +93,30 @@ test("a failed scan leaves a visible terminal status and can be restarted", asyn
   assert.equal(scanner.status().running, false);
   assert.equal(scanner.status().error, "Unable to complete the mailbox scan.");
 });
+
+test("Target SKU can be recovered from a product URL inside an email link", () => {
+  const destination = "https://www.target.com/p/box/-/A-94888888";
+  const html = '<a href="https://tracking.example.com/click?reference=1&amp;destination=' +
+    encodeURIComponent(destination) + '">Shop now</a>';
+  const win = identifyRaffleWin({ ...message, text: "You were selected in our raffle.", html }, [product]);
+  assert.equal(win.sku, "94888888");
+  assert.equal(win.item, product.name);
+  assert.deepEqual(win.productIds, [product.id]);
+  assert.ok(!JSON.stringify(win).includes("tracking.example.com"));
+});
+
+test("failed inbox summaries show fixed reasons without raw IMAP diagnostics", async () => {
+  const scanner = createLinkedWinScanner({
+    store: { read: async () => ({ products: [] }) },
+    getSources: async () => [
+      { label: "Owner inbox", client: () => { throw Object.assign(new Error("private response"), { authenticationFailed: true }); } },
+      { accountId: "private account id", client: () => { throw Object.assign(new Error("private response"), { code: "ETIMEDOUT" }); } }
+    ]
+  });
+  const result = await scanner.sync();
+  assert.deepEqual(result.failedInboxes, [
+    { label: "Owner inbox", reason: "authentication_failed" },
+    { label: "Linked customer inbox 2", reason: "connection_timeout" }
+  ]);
+  assert.ok(!JSON.stringify(result).includes("private"));
+});
