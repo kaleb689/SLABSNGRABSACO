@@ -38821,6 +38821,11 @@ function getImapProvider(
     }
   };
 
+  if (domain === "purelymail.com") {
+    const { label: name, host, port } = OPERATOR_IMAP_HOSTS.purelymail;
+    return { name, host, port };
+  }
+
   return (
     providers[domain] ||
     null

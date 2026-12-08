@@ -3,12 +3,13 @@ export const MAX_OPERATOR_IMAP_INBOXES = 25;
 export const OPERATOR_IMAP_HOSTS = Object.freeze({
   google: Object.freeze({host:"imap.gmail.com",port:993,label:"Google / Gmail"}),
   microsoft: Object.freeze({host:"outlook.office365.com",port:993,label:"Microsoft"}),
-  yahoo: Object.freeze({host:"imap.mail.yahoo.com",port:993,label:"Yahoo"})
+  yahoo: Object.freeze({host:"imap.mail.yahoo.com",port:993,label:"Yahoo"}),
+  purelymail: Object.freeze({host:"imap.purelymail.com",port:993,label:"Purelymail"})
 });
 const autoProvider = Object.freeze({
   "gmail.com":"google","googlemail.com":"google",
   "outlook.com":"microsoft","hotmail.com":"microsoft","live.com":"microsoft",
-  "yahoo.com":"yahoo","ymail.com":"yahoo"
+  "yahoo.com":"yahoo","ymail.com":"yahoo","purelymail.com":"purelymail"
 });
 export function operatorImapEmail(value) {
   return String(value||"").trim().toLowerCase();
@@ -16,14 +17,14 @@ export function operatorImapEmail(value) {
 export function operatorImapProvider(email, choice="auto") {
   const provider=String(choice||"auto").trim().toLowerCase();
   const chosen=provider==="auto" ? autoProvider[operatorImapEmail(email).split("@")[1]||""] : provider;
-  return chosen && OPERATOR_IMAP_HOSTS[chosen] ? chosen : null;
+  return chosen && Object.hasOwn(OPERATOR_IMAP_HOSTS,chosen) ? chosen : null;
 }
 export function validateOperatorImapEntry(input, {existingPassword=false}={}) {
   const email=operatorImapEmail(input?.email);
   if(email.length>254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
     throw new Error("Enter a valid inbox email address.");
   const provider=operatorImapProvider(email,input?.provider);
-  if(!provider)throw new Error("Choose Google, Microsoft or Yahoo IMAP for this inbox.");
+  if(!provider)throw new Error("Choose an IMAP provider for this inbox.");
   const supplied=String(input?.password||"");
   if(!existingPassword && (supplied.length<6||supplied.length>512))
     throw new Error("Enter an IMAP app password (6 to 512 characters).");

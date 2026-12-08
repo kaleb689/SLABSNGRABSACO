@@ -100,7 +100,7 @@
       '<label>Inbox name (optional)<input name="label" maxlength="80" autocomplete="off" value="'+enc(current?.label||"")+'" placeholder="e.g. Target shipping inbox"></label>'+
       '<label>Email<input type="email" name="email" maxlength="254" autocomplete="off" required value="'+enc(current?.email||"")+'" placeholder="inbox@example.com"></label>'+
       '<label>IMAP provider<select name="provider"><option value="auto" '+(!current?'selected':'')+'>Detect from email</option>'+
-      [['google','Google / Gmail'],['microsoft','Microsoft'],['yahoo','Yahoo']].map(([key,label])=>
+      [['google','Google / Gmail'],['microsoft','Microsoft'],['yahoo','Yahoo'],['purelymail','Purelymail']].map(([key,label])=>
         '<option value="'+key+'" '+(current?.provider===key?'selected':'')+'>'+label+'</option>').join("")+'</select></label>'+
       '<label>App password<input type="password" name="password" minlength="6" maxlength="512" autocomplete="new-password" '+
       (current?'placeholder="Leave blank to keep existing app password"':'placeholder="Provider-generated app password" required')+'></label>'+
