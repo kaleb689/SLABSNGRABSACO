@@ -1,17 +1,41 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { simpleParser } from "mailparser";
 import { protectImapClient, mailboxFailureReason } from "./mailbox-sync.js";
 import { nextDayEasternExpiration } from "./raffle-shop-expiration.js";
 import { importShopAllocation, ShopError } from "./raffle-shop-store.js";
 
 const day = 86400000;
+const mailboxDeadlineMs = 75000;
+
+function targetProductLinks(html) {
+  const matches = new Map();
+  for (const anchor of String(html || "").slice(0, 200000).matchAll(
+    /<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi
+  )) {
+    let url;
+    try { url = new URL(anchor[1]); } catch { continue; }
+    if (url.protocol !== "https:" || !/^(?:[a-z0-9-]+\.)*target\.com$/i.test(url.hostname)) continue;
+    const sku = url.pathname.match(/\/-\/A-(\d{8,10})(?:\/|$)/i)?.[1];
+    if (!sku) continue;
+    const alt = anchor[2].match(/<img\b[^>]*\balt\s*=\s*["']([^"']+)["']/i)?.[1];
+    const visible = anchor[2].replace(/<[^>]+>/g, " ").replace(/&amp;/gi, "&").replace(/&nbsp;/gi, " ").trim();
+    const title = [alt, visible].find(value => value && value.length >= 8 &&
+      !/^(?:view|shop|buy|claim|see|learn|click|order|add|target|image|product image)\b/i.test(value));
+    matches.set(sku, title || matches.get(sku) || "");
+  }
+  return matches;
+}
+
+function cleanProductTitle(value) {
+  return String(value || "").replace(/https?:\/\/\S+|[^\s@]+@[^\s@]+/gi, "").replace(/\s+/g, " ").trim().slice(0, 160);
+}
 const draw = /\b(?:raffle|drawings?|draw|lottery)\b/i;
 const win = /\b(?:(?:you(?:\s+have|'ve)?\s+(?:were\s+|been\s+)?)(?:won|selected|chosen)|you're\s+(?:a winner|selected)|(?:raffle|drawing|lottery)\s+(?:win(?:ner)?|selection)|winner notification)\b/i;
 const loss = /\b(?:not (?:been )?(?:selected|chosen)|did(?: not|n't) win|not a winner|better luck|was(?: not|n't) selected|did(?: not|n't) get selected)\b/i;
 const normalize = text => String(text || "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 const hash = (...fields) => createHash("sha256").update(JSON.stringify(fields)).digest("hex");
 
-export function identifyRaffleWin({ subject, sender, text, receivedAt }, products) {
+export function identifyRaffleWin({ subject, sender, text, html, receivedAt }, products) {
   const domain = String(sender || "").split("@").at(-1)?.toLowerCase() || "";
   const retailers = [["target.com", "Target"], ["walmart.com", "Walmart"], ["pokemoncenter.com", "Pokémon Center"],
     ["costco.com", "Costco"], ["samsclub.com", "Sam’s Club"]];
@@ -22,18 +46,22 @@ export function identifyRaffleWin({ subject, sender, text, receivedAt }, product
       !draw.test(header + "\n" + body) || !win.test(header + "\n" + body)) return null;
 
   const textKey = " " + normalize(header + " " + body) + " ";
+  const links = retailer === "Target" ? targetProductLinks(html) : new Map();
+  const textSku = (body.match(/\b(?:SKU|TCIN|item number)\s*[:#]\s*([a-z0-9][a-z0-9._-]{2,63})\b/i) ||
+    body.match(/\bhttps:\/\/(?:[a-z0-9-]+\.)*target\.com\/[^\s<>]*?\/-\/A-(\d{8,10})\b/i))?.[1]?.toUpperCase() || "";
+  const sku = textSku || (links.size === 1 ? links.keys().next().value : "");
   const candidates = products.filter(product => {
     if (normalize(product.retailer) !== normalize(retailer)) return false;
-    const sku = normalize(product.sku);
+    const productSku = normalize(product.sku);
     const name = normalize(product.name);
-    return (sku.length >= 5 && textKey.includes(" " + sku + " ")) ||
+    return (sku && productSku === normalize(sku)) ||
+      (productSku.length >= 5 && textKey.includes(" " + productSku + " ")) ||
       (name.length >= 8 && textKey.includes(" " + name + " "));
   });
-  const sku = (body.match(/\b(?:SKU|TCIN|item number)\s*[:#]\s*([a-z0-9][a-z0-9._-]{2,63})\b/i) ||
-    body.match(/target\.com\/[^\s<>]*?\/-\/A-(\d{8,10})\b/i))?.[1]?.toUpperCase() || "";
-  const labeledProduct = body.match(/^\s*(?:product(?: name)?|item(?: name)?|selected item)\s*:\s*([^\r\n]{4,160})/im)?.[1]?.replace(/https?:\/\/\S+|[^\s@]+@[^\s@]+/gi, "").trim();
+  const labeledProduct = body.match(/^\s*(?:product(?: name)?|item(?: name)?|selected item)\s*:\s*([^\r\n]{4,160})/im)?.[1];
+  const title = cleanProductTitle(labeledProduct || links.get(sku));
   return { retailer, productIds: candidates.map(row => row.id), sku,
-    item: labeledProduct || (candidates.length ? candidates.map(row => row.name).join(" / ").slice(0, 160) : ""),
+    item: title || (candidates.length ? candidates.map(row => row.name).join(" / ").slice(0, 160) : ""),
     receivedAt, expiresAt: nextDayEasternExpiration(receivedAt) };
 }
 
@@ -58,9 +86,11 @@ export function approveRaffleWin(state, id, input, now = Date.now()) {
 }
 
 export function createLinkedWinScanner({ store, getSources }) {
-  let running, lastResult;
+  let running, lastResult, progress, error;
+  let revision = randomUUID();
   async function scanSource(source, products) {
     const client = protectImapClient(source.client());
+    const deadline = setTimeout(() => client.close(), mailboxDeadlineMs);
     try {
       await client.connect();
       const lock = await client.getMailboxLock("INBOX", { readOnly: true });
@@ -85,7 +115,7 @@ export function createLinkedWinScanner({ store, getSources }) {
             const subject = message.envelope?.subject;
             const receivedAt = new Date(message.internalDate).getTime();
             const parsed = await simpleParser(message.source, { skipTextToHtml: true });
-            const win = identifyRaffleWin({ sender, subject, receivedAt, text: parsed.text }, products);
+            const win = identifyRaffleWin({ sender, subject, receivedAt, text: parsed.text, html: parsed.html }, products);
             if (!win) continue;
             const messageKey = message.envelope?.messageId || hash(sender, subject, parsed.text);
             wins.push({ ...win, id: hash(source.accountId || "operator", messageKey),
@@ -97,45 +127,83 @@ export function createLinkedWinScanner({ store, getSources }) {
         lock.release();
       }
     } finally {
-      if (client.usable) await client.logout().catch(() => client.close());
-      else client.close();
+      try {
+        if (client.usable) await client.logout().catch(() => client.close());
+        else client.close();
+      } finally {
+        clearTimeout(deadline);
+      }
     }
   }
   async function scan() {
     const sources = await getSources();
     const { products } = await store.read();
-    const result = { mailboxes: sources.length, scanned: 0, wins: 0, failures: {}, scannedAt: null };
-    for (const source of sources) {
-      let matches;
-      try {
-        matches = await scanSource(source, products);
-        result.scanned++;
-      } catch (error) {
-        const reason = mailboxFailureReason(error);
-        result.failures[reason] = (result.failures[reason] || 0) + 1;
-        continue;
-      }
-      if (!matches.length) continue;
-      const added = await store.change(state => {
-        state.wins ||= [];
-        const seen = new Set(state.wins.map(win => win.id));
-        let count = 0;
-        for (const win of matches) {
-          if (seen.has(win.id)) continue;
-          seen.add(win.id);
-          state.wins.push(win);
-          count++;
+    const result = { mailboxes: sources.length, scanned: 0, wins: 0, updated: 0, failures: {}, scannedAt: null };
+    progress = { completed: 0, total: sources.length };
+    let cursor = 0;
+    async function worker() {
+      while (cursor < sources.length) {
+        const source = sources[cursor++];
+        try {
+          let matches;
+          try {
+            matches = await scanSource(source, products);
+            result.scanned++;
+          } catch (failure) {
+            const reason = mailboxFailureReason(failure);
+            result.failures[reason] = (result.failures[reason] || 0) + 1;
+            continue;
+          }
+          if (!matches.length) continue;
+          const changes = await store.change(state => {
+            state.wins ||= [];
+            const known = new Map(state.wins.map(win => [win.id, win]));
+            let added = 0, updated = 0;
+            for (const win of matches) {
+              const existing = known.get(win.id);
+              if (!existing) {
+                known.set(win.id, win);
+                state.wins.push(win);
+                added++;
+                continue;
+              }
+              const productIds = win.productIds.length ? win.productIds : existing.productIds;
+              const item = existing.item || win.item;
+              const sku = existing.sku || win.sku;
+              if (item !== existing.item || sku !== existing.sku ||
+                  JSON.stringify(productIds) !== JSON.stringify(existing.productIds)) {
+                Object.assign(existing, { item, sku, productIds });
+                updated++;
+              }
+            }
+            return added || updated ? { added, updated } : undefined;
+          });
+          if (changes) {
+            result.wins += changes.added;
+            result.updated += changes.updated;
+            revision = randomUUID();
+          }
+        } finally {
+          progress.completed++;
         }
-        return count || undefined;
-      });
-      result.wins += added || 0;
+      }
     }
+    const workers = await Promise.allSettled(Array.from({ length: Math.min(3, sources.length) }, worker));
+    const failed = workers.find(worker => worker.status === "rejected");
+    if (failed) throw failed.reason;
     result.scannedAt = new Date().toISOString();
     return (lastResult = result);
   }
   function sync() {
-    running ||= scan().finally(() => { running = null; });
+    if (!running) {
+      error = null;
+      progress = null;
+      running = scan().catch(failure => {
+        error = "Unable to complete the mailbox scan.";
+        throw failure;
+      }).finally(() => { running = null; });
+    }
     return running;
   }
-  return { sync, status: () => ({ running: Boolean(running), lastResult }) };
+  return { sync, status: () => ({ running: Boolean(running), lastResult, progress, error, revision }) };
 }

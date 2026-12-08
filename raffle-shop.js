@@ -232,6 +232,13 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
     return publicShopOrder(settled);
   }));
 
+  const recentWins = state => (state.wins || []).slice().sort((a, b) => b.receivedAt - a.receivedAt).slice(0, 200)
+    .map(({ accountId, ...win }) => ({ ...win, source: accountId ? "Linked customer mailbox" : "Operator mailbox" }));
+  app.get(admin + "/wins/status", requireAdmin, route(async req => {
+    const linkedMailbox = winScanner.status();
+    return { linkedMailbox, ...(String(linkedMailbox.revision) !== req.query.revision
+      ? { wins: recentWins(await store.read()) } : {}) };
+  }));
   app.get(admin, requireAdmin, route(async () => {
     const state = await store.read();
     return { categories: state.categories, products: state.products, discounts: state.discounts,
@@ -239,8 +246,7 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
         ? { ...row, status: "expired" } : row),
       orders: state.orders.slice(-100).reverse().map(row => ({ ...publicShopOrder(row), checkoutUrl: null,
         discordDeliveredAt: row.discordDeliveredAt, stripeSessionId: row.sessionId })),
-      wins: (state.wins || []).slice().sort((a, b) => b.receivedAt - a.receivedAt).slice(0, 200)
-        .map(({ accountId, ...win }) => ({ ...win, source: accountId ? "Linked customer mailbox" : "Operator mailbox" })),
+      wins: recentWins(state),
       linkedMailbox: winScanner.status(), mailbox: mailbox.status(), discord: discord.status() };
   }));
   app.post(admin + "/catalog/:table", requireAdmin, route(req =>
@@ -279,7 +285,7 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
     store.change(state => approveRaffleWin(state, req.params.id, req.body || {}))));
   app.post(admin + "/wins/sync", requireAdmin, route(() => {
     void winScanner.sync().catch(error => console.error("Raffle Shop linked scan failed:", error.name));
-    return { running: true };
+    return winScanner.status();
   }));
   app.post(admin + "/imap/sync", requireAdmin, route(() => mailbox.sync()));
   if (runTimers) {
