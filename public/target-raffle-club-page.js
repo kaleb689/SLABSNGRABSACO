@@ -35,7 +35,15 @@ function renderProducts() {
       image.src = product.imageUrl;
       card.append(image);
     }
-    card.append(node("h3", product.name));
+    const heading = node("h3");
+    if (product.productUrl) {
+      const item = node("a", product.name);
+      item.href = product.productUrl;
+      item.target = "_blank";
+      item.rel = "noopener noreferrer";
+      heading.append(item);
+    } else heading.textContent = product.name;
+    card.append(heading);
     const facts = node("dl");
     const price = node("dd", money(product.unitCents) + " each");
     if (product.regularUnitCents !== product.unitCents) price.append(" ", node("s", money(product.regularUnitCents)));

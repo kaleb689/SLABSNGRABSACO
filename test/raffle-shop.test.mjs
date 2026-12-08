@@ -98,7 +98,8 @@ async function setup(t) {
   const customer = (account, route = "", method = "GET", body) =>
     http("account/raffle-shop" + route, { method, body, account });
   const category = (await admin("/catalog/categories", "POST", { name: "Pokémon", active: true })).data;
-  const product = (await admin("/catalog/products", "POST", { name: "Elite Trainer Box", active: true, sku: "ETB",
+  const product = (await admin("/catalog/products", "POST", { name: "Elite Trainer Box", active: true, sku: "94888888",
+    productUrl: "https://www.target.com/p/-/A-94888888?campaign=hidden",
     categoryId: category.id, priceCents: 500, retailer: "Target",
     shipping: "Pre-order: ships once received", imageUrl: "https://example.test/product.png" })).data;
   assert.equal((await admin("/inventory", "POST", { sku: product.sku, quantity: 1 })).status, 200);
@@ -133,6 +134,8 @@ test("catalog, private carts, Stripe reservations and paid Discord fulfillment",
   assert.equal(catalog.embeds.length, 2);
   assert.match(catalog.embeds[1].fields[0].value, /\$3\.00 each ~~\$5\.00~~/);
   assert.equal(catalog.embeds[1].thumbnail.url, "https://example.test/product.png");
+  assert.equal(catalog.embeds[1].url, "https://www.target.com/p/-/A-94888888");
+  assert.equal((await http("raffle-shop/catalog")).data.products[0].productUrl, catalog.embeds[1].url);
   const viewId = catalog.components[0].components[0].custom_id.split(":").at(-1);
   await click("search:" + viewId, accounts[0].discordUserId);
   assert.equal(calls.at(-1).payload.type, 9);
