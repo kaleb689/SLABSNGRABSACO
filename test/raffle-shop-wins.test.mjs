@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { EventEmitter } from "node:events";
 import { approveRaffleWin, identifyRaffleWin, createLinkedWinScanner } from "../raffle-shop-wins.js";
+import { nextDayEasternExpiration } from "../raffle-shop-expiration.js";
 
 const receivedAt = Date.parse("2026-12-07T21:00:00Z");
 const product = { id: "box", sku: "94888888", name: "Elite Trainer Box", retailer: "Target" };
@@ -165,4 +166,15 @@ test("drawing notices accept different product names and share only a public pro
    html: '<a href="https://www.target.com/drawing/claim?token=private">Shop now</a>' }, []);
  assert.equal(claimOnly.item, "Hot Wheels Collector Set");
  assert.equal(claimOnly.productUrl, undefined);
+});
+
+test("a win without product evidence requires explicit verification of the exact SKU", () => {
+  const state = { products: [product], allocations: [], wins: [
+    { id: "unresolved", retailer: "Target", receivedAt, expiresAt: nextDayEasternExpiration(receivedAt), productIds: [] }
+  ] };
+  const input = { productId: "box", quantity: 1, authorized: true };
+  assert.throws(() => approveRaffleWin(state, "unresolved", input, receivedAt), /Verify the exact SKU/);
+  assert.throws(() => approveRaffleWin(state, "unresolved", { ...input, verifiedSku: "1013645543" }, receivedAt), /Verify the exact SKU/);
+  approveRaffleWin(state, "unresolved", { ...input, verifiedSku: product.sku }, receivedAt);
+  assert.equal(state.wins[0].verifiedSku, product.sku);
 });

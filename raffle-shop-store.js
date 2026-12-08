@@ -53,11 +53,25 @@ export function createShopStore(dataDir) {
   return { read, change };
 }
 
+export function emailAllocationMatches(unit, product, win) {
+  if (unit.source !== "linked-imap") return true;
+  if (!product || !win || win.review?.productId !== product.id) return false;
+  const sku = win.sku || win.verifiedSku;
+  return sku ? sku === product.sku :
+    win.productIds?.length === 1 && win.productIds[0] === product.id;
+}
+
+function sellableUnits(state, now) {
+  const products = new Map(state.products.map(product => [product.id, product]));
+  const wins = new Map((state.wins || []).map(win => [win.id, win]));
+  return state.allocations.filter(unit => isShopAllocationAvailable(unit, now) &&
+    emailAllocationMatches(unit, products.get(unit.productId), wins.get(unit.sourceId)));
+}
+
 export function shopCatalog(state, now = Date.now()) {
   const categories = state.categories.filter(row => row.active);
   const available = new Map();
-  for (const item of state.allocations) {
-    if (!isShopAllocationAvailable(item, now)) continue;
+  for (const item of sellableUnits(state, now)) {
     const stock = available.get(item.productId) || { available: 0, expiresAt: item.expiresAt };
     stock.available++;
     if (item.expiresAt < stock.expiresAt) stock.expiresAt = item.expiresAt;
@@ -81,6 +95,10 @@ export function saveShopSetting(state, table, input, id = randomUUID()) {
     const sku = cleanText(input.sku, 64).toUpperCase();
     const retailer = cleanText(input.retailer, 60);
     const shipping = cleanText(input.shipping, 200);
+    if (current && (sku !== current.sku || retailer.toLowerCase() !== current.retailer.toLowerCase()) &&
+        state.allocations.some(unit => unit.productId === id && unit.source === "linked-imap")) {
+      throw new ShopError("This product has email-linked inventory. Create a separate product for a different SKU or retailer.", 409);
+    }
     let imageUrl = "";
     if (input.imageUrl) {
       let url;
@@ -168,6 +186,7 @@ export function reserveShopOrder(state, account, cart, requestId, now = Date.now
     throw new ShopError("Finish or cancel your existing checkout before starting another.", 409);
   }
   const catalog = shopCatalog(state, now);
+  const availableUnits = sellableUnits(state, now);
   const seen = new Set();
   const lines = cart.map(line => {
     const { productId, quantity } = line ?? {};
@@ -175,7 +194,7 @@ export function reserveShopOrder(state, account, cart, requestId, now = Date.now
     seen.add(productId);
     const product = catalog.products.find(row => row.id === productId);
     if (!product || product.available < quantity) throw new ShopError("A selected product has insufficient inventory.", 409);
-    const units = state.allocations.filter(row => row.productId === productId && isShopAllocationAvailable(row, now))
+    const units = availableUnits.filter(row => row.productId === productId)
       .sort((a, b) => a.expiresAt.localeCompare(b.expiresAt)).slice(0, quantity);
     return { productId, sku: product.sku, name: product.name, quantity, unitCents: product.unitCents,
       discountId: product.discountId, allocationIds: units.map(unit => unit.id) };

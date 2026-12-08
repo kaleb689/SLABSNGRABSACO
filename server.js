@@ -45774,7 +45774,7 @@ async function getRaffleWinSources() {
   for (const inbox of operatorInboxes) {
     if (!inbox.enabled || !inbox.password || seen.has(inbox.email)) continue;
     seen.add(inbox.email);
-    sources.push({ label: inbox.label || inbox.email, client: () => shippingMailboxClient(inbox) });
+    sources.push({ label: inbox.label || inbox.email, mailboxEmail: inbox.email, client: () => shippingMailboxClient(inbox) });
   }
   for (const account of accounts) {
     if (!account.id || account.id === "demo" || account.disabled) continue;
@@ -45784,7 +45784,7 @@ async function getRaffleWinSources() {
     for (const entry of [...saved, ...profiles]) {
       if (seen.has(entry.email)) continue;
       seen.add(entry.email);
-      sources.push({ accountId: account.id, sinceAt: entry.signedUpAt,
+      sources.push({ accountId: account.id, mailboxEmail: entry.email, sinceAt: entry.signedUpAt,
         client: () => createCustomerImapClient(entry.email, entry.password).client });
     }
   }

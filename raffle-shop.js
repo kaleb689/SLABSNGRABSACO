@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   createShopStore, shopCatalog, shopId, snowflake, saveShopSetting, importShopAllocation,
-  reserveShopOrder, applyShopSession, publicShopOrder, ShopError, purchaseType
+  reserveShopOrder, applyShopSession, emailAllocationMatches, publicShopOrder, ShopError, purchaseType
 } from "./raffle-shop-store.js";
 import { createShopDiscord } from "./raffle-shop-discord.js";
 import { createShopMailbox } from "./raffle-shop-imap.js";
@@ -233,7 +233,7 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
   }));
 
   const recentWins = state => (state.wins || []).slice().sort((a, b) => b.receivedAt - a.receivedAt).slice(0, 200)
-    .map(({ accountId, ...win }) => ({ ...win, source: accountId ? "Linked customer mailbox" : "Operator mailbox" }));
+    .map(({ accountId, messageIdentity, ...win }) => ({ ...win, source: accountId ? "Linked customer mailbox" : "Operator mailbox" }));
   app.get(admin + "/wins/status", requireAdmin, route(async req => {
     const linkedMailbox = winScanner.status();
     return { linkedMailbox, ...(String(linkedMailbox.revision) !== req.query.revision
@@ -241,11 +241,34 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
   }));
   app.get(admin, requireAdmin, route(async () => {
     const state = await store.read();
+    const unitsById = new Map(state.allocations.map(unit => [unit.id, unit]));
+    const winsById = new Map((state.wins || []).map(win => [win.id, win]));
+    const productsById = new Map(state.products.map(product => [product.id, product]));
+    const sourceForLine = (order, line) => {
+      const sources = new Map();
+      for (const unitId of line.allocationIds || []) {
+        const unit = unitsById.get(unitId);
+        if (!unit || unit.orderId !== order.id || unit.productId !== line.productId || unit.source !== "linked-imap") continue;
+        const win = winsById.get(unit.sourceId);
+        const key = unit.sourceId;
+        if (!sources.has(key)) sources.set(key, { winId: key, quantity: 0, mailboxEmail: win?.mailboxEmail,
+          recipientEmail: win?.recipientEmail, receivedAt: win?.receivedAt, detectedSku: win?.sku });
+        sources.get(key).quantity++;
+      }
+      return { productId: line.productId, sku: line.sku, name: line.name, sources: [...sources.values()] };
+    };
     return { categories: state.categories, products: state.products, discounts: state.discounts,
-      allocations: state.allocations.map(row => row.status === "available" && Date.parse(row.expiresAt) <= Date.now()
-        ? { ...row, status: "expired" } : row),
+      allocations: state.allocations.map(row => {
+        if (row.status !== "available") return row;
+        if (Date.parse(row.expiresAt) <= Date.now()) return { ...row, status: "expired" };
+        if (!emailAllocationMatches(row, productsById.get(row.productId), winsById.get(row.sourceId))) {
+          return { ...row, status: "review" };
+        }
+        return row;
+      }),
       orders: state.orders.slice(-100).reverse().map(row => ({ ...publicShopOrder(row), checkoutUrl: null,
-        discordDeliveredAt: row.discordDeliveredAt, stripeSessionId: row.sessionId })),
+        discordDeliveredAt: row.discordDeliveredAt, stripeSessionId: row.sessionId,
+        emailSources: row.lines.map(line => sourceForLine(row, line)).filter(line => line.sources.length) })),
       wins: recentWins(state),
       linkedMailbox: winScanner.status(), mailbox: mailbox.status(), discord: discord.status() };
   }));

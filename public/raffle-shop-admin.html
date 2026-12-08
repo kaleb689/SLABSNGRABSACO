@@ -6,7 +6,7 @@
   <title>Raffle Shop Admin | SLABSNGRABSACO</title>
   <link rel="stylesheet" href="/target-raffle-club.css">
   <link rel="stylesheet" href="/raffle-shop.css">
-  <script type="module" src="/raffle-shop-admin.js?v=6"></script>
+  <script type="module" src="/raffle-shop-admin.js?v=7"></script>
 </head>
 <body>
   <header class="top">
@@ -49,7 +49,7 @@
           <label>Product <select id="inventory-product"></select></label>
           <label>Status <select id="inventory-status">
             <option value="">All statuses</option><option>available</option><option>reserved</option>
-            <option>sold</option><option>removed</option><option>expired</option>
+            <option>sold</option><option value="review">SKU review required</option><option>removed</option><option>expired</option>
           </select></label>
         </div>
         <div id="inventory" class="queue-list"></div>
