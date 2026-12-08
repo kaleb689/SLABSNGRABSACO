@@ -2,7 +2,7 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import express from "express";
 import {
   createShopStore, shopCatalog, shopId, snowflake, saveShopSetting, importShopAllocation,
-  reserveShopOrder, applyShopSession, emailAllocationMatches, winPhraseEnvelope, publicShopOrder, ShopError, purchaseType
+  reserveShopOrder, applyShopSession, emailAllocationMatches, winPhraseEnvelope, shopListingQuantities, setShopListingQuantity, removeShopAllocation, publicShopOrder, ShopError, purchaseType
 } from "./raffle-shop-store.js";
 import { createShopDiscord } from "./raffle-shop-discord.js";
 import { createShopMailbox } from "./raffle-shop-imap.js";
@@ -234,7 +234,7 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
     return publicShopOrder(settled);
   }));
 
-  const recentWins = state => (state.wins || []).slice().sort((a, b) => b.receivedAt - a.receivedAt).slice(0, 200)
+  const recentWins = state => (state.wins || []).filter(win => win.selectionNotice).sort((a, b) => b.receivedAt - a.receivedAt).slice(0, 200)
     .map(({ accountId, messageIdentity, fulfillmentPhrase, ...win }) => ({
       ...win, fulfillmentConfigured: Boolean(winPhraseEnvelope(state, { ...win, fulfillmentPhrase })),
       source: accountId ? "Linked customer mailbox" : "Operator mailbox"
@@ -263,13 +263,14 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
       return { productId: line.productId, sku: line.sku, name: line.name, sources: [...sources.values()] };
     };
     return { categories: state.categories, products: state.products, discounts: state.discounts,
-      allocations: state.allocations.map(row => {
+      listingQuantities: shopListingQuantities(state), allocations: state.allocations.map(row => {
         if (row.status !== "available") return row;
         if (Date.parse(row.expiresAt) <= Date.now()) return { ...row, status: "expired" };
         if (!emailAllocationMatches(row, productsById.get(row.productId), winsById.get(row.sourceId))) {
           return { ...row, status: "review" };
         }
         const win = winsById.get(row.sourceId);
+        if (row.source === "linked-imap" && !win?.selectionNotice) return { ...row, status: "review" };
         if (row.source === "linked-imap" && !winPhraseEnvelope(state, win)) {
           return { ...row, status: "awaiting-phrase" };
         }
@@ -306,18 +307,31 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
     state[table] = state[table].filter(row => row.id !== id);
     return { ok: true };
   })));
+  app.put(admin + "/inventory/:productId/listing-quantity", requireAdmin, route(async req => {
+    const result = await store.change(state => setShopListingQuantity(state, req.params.productId, req.body?.quantity));
+    void discord.notifyRemovedStock();
+    return result;
+  }));
   app.post(admin + "/inventory", requireAdmin, route(req => store.change(state =>
     importShopAllocation(state, { source: "manual", sourceId: randomUUID(), sku: req.body?.sku,
       quantity: req.body?.quantity, receivedAt: req.body?.receivedAt ? Date.parse(req.body.receivedAt) : Date.now() }))));
-  app.patch(admin + "/inventory/:id", requireAdmin, route(req => store.change(state => {
-    const item = state.allocations.find(row => row.id === req.params.id);
-    if (!item) throw new ShopError("Inventory allocation not found.", 404);
-    if (["reserved", "sold"].includes(item.status)) throw new ShopError("Reserved and sold stock cannot be changed.", 409);
-    if (req.body?.status === "removed") item.status = "removed";
-    else if (req.body?.status === "available" && Date.parse(item.expiresAt) > Date.now()) item.status = "available";
-    else throw new ShopError("Expired stock cannot be returned to sale.", 409);
-    return item;
-  })));
+  app.patch(admin + "/inventory/:id", requireAdmin, route(async req => {
+    const result = await store.change(state => {
+      const item = state.allocations.find(row => row.id === req.params.id);
+      if (!item) throw new ShopError("Inventory allocation not found.", 404);
+      if (["reserved", "sold"].includes(item.status)) throw new ShopError("Reserved and sold stock cannot be changed.", 409);
+      if (req.body?.status === "removed") {
+        if (item.status !== "removed") removeShopAllocation(state, item);
+      } else if (req.body?.status === "available" && Date.parse(item.expiresAt) > Date.now()) {
+        item.status = "available";
+      } else {
+        throw new ShopError("Expired stock cannot be returned to sale.", 409);
+      }
+      return item;
+    });
+    void discord.notifyRemovedStock();
+    return result;
+  }));
   app.post(admin + "/wins/:id/review", requireAdmin, route(req => store.change(state => {
     const review = approveRaffleWin(state, req.params.id, req.body || {});
     if (req.body?.fulfillmentPhrase) {
@@ -363,6 +377,7 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
     const runSweep = () => void sweep().catch(error => console.error("Raffle Shop sweep failed:", error.name));
     const runSync = () => void mailbox.sync().catch(error => console.error("Raffle Shop IMAP:", error.message));
     setInterval(runSweep, 60000).unref();
+    setInterval(() => void discord.notifyRemovedStock(), 60000).unref();
     const runWinScan = () => void winScanner.sync().catch(error => console.error("Raffle Shop linked scan failed:", error.name));
     setTimeout(runWinScan, 30000).unref();
     setInterval(runWinScan, 300000).unref();

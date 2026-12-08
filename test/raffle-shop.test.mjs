@@ -207,9 +207,9 @@ test("checkout keeps Heavy Hitters and UPC purchases tied to their own win email
   await store.change(state => {
     state.allocations[0].status = "removed";
     state.wins = [
-      { id: "upc-win", retailer: "Target", sku: upc.sku, productIds: [upc.id], receivedAt,
+      { id: "upc-win", selectionNotice: true, retailer: "Target", sku: upc.sku, productIds: [upc.id], receivedAt,
         expiresAt: nextDayEasternExpiration(receivedAt), recipientEmail: "upc-inbox@example.test" },
-      { id: "heavy-win", retailer: "Target", sku: heavy.sku, productIds: [heavy.id], receivedAt,
+      { id: "heavy-win", selectionNotice: true, retailer: "Target", sku: heavy.sku, productIds: [heavy.id], receivedAt,
         expiresAt: nextDayEasternExpiration(receivedAt), recipientEmail: "heavy-inbox@example.test" }
     ];
     return true;
@@ -275,4 +275,67 @@ test("checkout keeps Heavy Hitters and UPC purchases tied to their own win email
   assert.equal(snapshot.orders[0].emailSources[0].sku, heavy.sku);
   assert.equal(snapshot.allocations.find(unit => unit.sourceId === "upc-win").status, "available");
   assert.doesNotMatch(JSON.stringify((await customer("buyer")).data.orders), /inbox@example/);
+});
+
+test("posted quantities cap purchases and notify only the owner of each removed win email", async t => {
+  const { store, admin, customer, service, http, product } = await setup(t);
+  const ownerId = "888888888888888888";
+  const receivedAt = Date.now() - 1000;
+  await store.change(state => {
+    state.allocations[0].status = "removed";
+    state.wins = Array.from({ length: 10 }, (_, index) => {
+      const win = { id: "draw-" + index, sku: product.sku, selectionNotice: true, recipientEmail: "win" + index + "@example.test",
+        review: { status: "stocked", productId: product.id }, receivedAt, expiresAt: nextDayEasternExpiration(receivedAt) };
+      importShopAllocation(state, { source: "linked-imap", sourceId: win.id, sku: product.sku, receivedAt, quantity: 1 });
+      return win;
+    });
+    importEmailPhrases(state, state.wins.map(win => win.recipientEmail + ":sample phrase").join("\n"),
+      createPhraseCodec("test-only-raffle-key"));
+    return true;
+  });
+  const messages = [];
+  const callbacks = [];
+  const recipients = [];
+  const guildId = "444444444444444444", appId = "555555555555555555", channel = "666666666666666666";
+  await service.discord.provision({ ownerId, guildId, appId, channels: [{ id: channel, type: 0, name: "raffle-shop" }],
+    async api(route, method, body) {
+      if (route.startsWith("/interactions/")) callbacks.push(body);
+      if (route === "/users/@me/channels") {
+        recipients.push(body.recipient_id);
+        return { id: "owner-dm" };
+      }
+      if (route === "/channels/owner-dm/messages") messages.push(body.content);
+      return { id: "777777777777777777" };
+    }
+  });
+  const action = (user, quantity) => service.discord.handle({ guild_id: guildId, channel_id: channel,
+    member: { user: { id: user } }, id: "test", token: "token", data: {
+      custom_id: "raffleshop:owner-quantity-submit", components: [
+        { components: [{ custom_id: "sku", value: product.sku }] },
+        { components: [{ custom_id: "quantity", value: quantity }] }
+      ]
+    } });
+  await action(accounts[0].discordUserId, "3");
+  assert.match(callbacks.at(-1).data.content, /Only the Discord server owner/);
+  assert.equal((await http("raffle-shop/catalog")).data.products[0].available, 10);
+  await action(ownerId, "3");
+  assert.match(callbacks.at(-1).data.content, /3 of 10/);
+  for (let i = 0; i < 30 && (await store.read()).removalNotices?.length; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(recipients, [ownerId]);
+  const sentEmails = messages.join("\n").match(/win\d+@example\.test/g);
+  assert.equal(new Set(sentEmails).size, 7);
+  assert.equal(sentEmails.length, 7);
+  assert.doesNotMatch(messages.join("\n"), /sample phrase/);
+  assert.equal((await http("raffle-shop/catalog")).data.products[0].available, 3);
+  assert.equal((await customer("buyer", "/cart", "PUT", { productId: product.id, quantity: 4 })).status, 409);
+  await customer("buyer", "/cart", "PUT", { productId: product.id, quantity: 1 });
+  const reservation = await customer("buyer", "/checkout", "POST", { requestId: "capped-one", totalCents: 500 });
+  assert.equal(reservation.status, 200);
+  assert.equal((await http("raffle-shop/catalog")).data.products[0].available, 2);
+  assert.equal((await customer("buyer", "/orders/" + reservation.data.id + "/reconcile", "POST", { cancel: true })).status, 200);
+  assert.equal((await http("raffle-shop/catalog")).data.products[0].available, 3);
+  assert.equal((await admin("/inventory/" + product.id + "/listing-quantity", "PUT", { quantity: null })).data.posted, 10);
+  await admin("/inventory/" + (await store.read()).allocations.find(unit => unit.sourceId === "draw-0").id, "PATCH", { status: "removed" });
+  for (let i = 0; i < 30 && (await store.read()).removalNotices?.length; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.match(messages.at(-1), /win0@example\.test/);
 });

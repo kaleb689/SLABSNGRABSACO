@@ -66,9 +66,7 @@ function targetDrawingProduct(body, html) {
 function cleanProductTitle(value) {
   return String(value || "").replace(/https?:\/\/\S+|[^\s@]+@[^\s@]+/gi, "").replace(/\s+/g, " ").trim().slice(0, 160);
 }
-const draw = /\b(?:raffle|drawings?|draw|lottery)\b/i;
-const win = /\b(?:(?:you(?:\s+have|'ve)?\s+(?:were\s+|been\s+)?)(?:won|selected|chosen)|you're\s+(?:a winner|selected)|(?:raffle|drawing|lottery)\s+(?:win(?:ner)?|selection)|winner notification)\b/i;
-const loss = /\b(?:not (?:been )?(?:selected|chosen)|did(?: not|n't) win|not a winner|better luck|was(?: not|n't) selected|did(?: not|n't) get selected)\b/i;
+const selectionSubject = /^(?:congratulations[!:.]\s+)?you(?: were| have been|['’]ve been) selected (?:in|for) (?:the|our|a) (?:(?:target|walmart|pok[eé]mon center|costco|sam['’]s club) )?(?:drawing|draw|raffle|lottery)[\s.!🎉]*$/iu;
 const normalize = text => String(text || "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 const hash = (...fields) => createHash("sha256").update(JSON.stringify(fields)).digest("hex");
 const emailAddress = value => {
@@ -82,9 +80,8 @@ export function identifyRaffleWin({ subject, sender, text, html, receivedAt }, p
     ["costco.com", "Costco"], ["samsclub.com", "Sam’s Club"]];
   const retailer = retailers.find(([root]) => domain === root || domain.endsWith("." + root))?.[1];
   const body = String(text || "").slice(0, 36000).replace(/[’]/g, "'");
-  const header = String(subject || "").replace(/[’]/g, "'");
-  if (!retailer || !Number.isFinite(receivedAt) || loss.test(header) || loss.test(body) ||
-      !draw.test(header + "\n" + body) || !win.test(header + "\n" + body)) return null;
+  const header = String(subject || "").normalize("NFKC").trim().replace(/\s+/g, " ");
+  if (!retailer || !Number.isFinite(receivedAt) || !selectionSubject.test(header)) return null;
 
   const textKey = " " + normalize(header + " " + body) + " ";
   const links = retailer === "Target" ? targetProductLinks(html) : new Map();
@@ -113,7 +110,7 @@ export function identifyRaffleWin({ subject, sender, text, html, receivedAt }, p
   });
   const labeledProduct = body.match(/^\s*(?:product(?: name)?|item(?: name)?|selected item)\s*:\s*([^\r\n]{4,160})/im)?.[1];
   const title = cleanProductTitle(labeledProduct || links.get(sku) || drawing.title);
-  return { retailer, productIds: candidates.map(row => row.id), sku,
+  return { retailer, selectionNotice: true, productIds: candidates.map(row => row.id), sku,
     item: title || (candidates.length ? candidates.map(row => row.name).join(" / ").slice(0, 160) : ""),
     ...(drawing.imageUrl ? { imageUrl: drawing.imageUrl } : {}),
     ...(productUrl ? { productUrl } : {}),
@@ -160,7 +157,7 @@ export function autoStockVerifiedWins(state, now = Date.now()) {
   const previousAllocations = new Set((state.allocations || []).filter(unit => unit.source === "linked-imap").map(unit => unit.sourceId));
   let stocked = 0;
   for (const win of state.wins || []) {
-    if (!win.authenticated || win.review || previousAllocations.has(win.id) ||
+    if (!win.selectionNotice || !win.authenticated || win.review || previousAllocations.has(win.id) ||
         !(Date.parse(win.expiresAt) > now) || !winPhraseEnvelope(state, win)) continue;
     const winners = availableProducts.filter(product => {
       if (normalize(product.retailer) !== normalize(win.retailer)) return false;
@@ -306,10 +303,10 @@ export function createLinkedWinScanner({ store, getSources }) {
                 state.products.find(product => product.id === existing.review.productId && product.sku === sku &&
                   normalize(product.retailer) === normalize(existing.retailer) && !product.productUrl);
               if (stockedProduct) stockedProduct.productUrl = productUrl;
-              if (stockedProduct || authenticated !== Boolean(existing.authenticated) || expiresAt !== existing.expiresAt || existing.messageIdentity !== win.messageIdentity ||
+              if (stockedProduct || !existing.selectionNotice || authenticated !== Boolean(existing.authenticated) || expiresAt !== existing.expiresAt || existing.messageIdentity !== win.messageIdentity ||
                   mailboxEmail !== existing.mailboxEmail || recipientEmail !== existing.recipientEmail || item !== existing.item || sku !== existing.sku || imageUrl !== existing.imageUrl || productUrl !== existing.productUrl ||
                   JSON.stringify(productIds) !== JSON.stringify(existing.productIds)) {
-                Object.assign(existing, { authenticated, expiresAt, messageIdentity: win.messageIdentity, mailboxEmail, recipientEmail, item, sku, productIds, ...(imageUrl ? { imageUrl } : {}), ...(productUrl ? { productUrl } : {}) });
+                Object.assign(existing, { authenticated, selectionNotice: true, expiresAt, messageIdentity: win.messageIdentity, mailboxEmail, recipientEmail, item, sku, productIds, ...(imageUrl ? { imageUrl } : {}), ...(productUrl ? { productUrl } : {}) });
                 updated++;
               }
             }

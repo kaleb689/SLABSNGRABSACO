@@ -78,21 +78,79 @@ function sellableUnits(state, now) {
   const wins = new Map((state.wins || []).map(win => [win.id, win]));
   return state.allocations.filter(unit => isShopAllocationAvailable(unit, now) &&
     emailAllocationMatches(unit, products.get(unit.productId), wins.get(unit.sourceId)) &&
-    (unit.source !== "linked-imap" || Boolean(winPhraseEnvelope(state, wins.get(unit.sourceId)))));
+    (unit.source !== "linked-imap" || Boolean(wins.get(unit.sourceId)?.selectionNotice && winPhraseEnvelope(state, wins.get(unit.sourceId)))));
+}
+
+function listingInventory(state, now) {
+  const eligible = new Map();
+  for (const unit of sellableUnits(state, now).sort((a, b) => a.expiresAt.localeCompare(b.expiresAt) || a.id.localeCompare(b.id))) {
+    if (!eligible.has(unit.productId)) eligible.set(unit.productId, []);
+    eligible.get(unit.productId).push(unit);
+  }
+  const used = new Map();
+  for (const unit of state.allocations) {
+    if (!unit.listingLimitId || !["reserved", "sold"].includes(unit.status)) continue;
+    used.set(unit.listingLimitId, (used.get(unit.listingLimitId) || 0) + 1);
+  }
+  return new Map(state.products.map(product => {
+    const units = eligible.get(product.id) || [];
+    const limit = product.listingLimit;
+    const remaining = limit ? Math.max(0, limit.quantity - (used.get(limit.id) || 0)) : null;
+    return [product.id, { units, posted: remaining === null ? units : units.slice(0, remaining), remaining }];
+  }));
+}
+
+export function shopListingQuantities(state, now = Date.now()) {
+  return Object.fromEntries([...listingInventory(state, now)].map(([id, { units, posted, remaining }]) =>
+    [id, { ready: units.length, posted: posted.length, remaining }]));
+}
+
+function queueRemovedStock(state, product, units) {
+  if (!units.length) return;
+  const byWin = new Map((state.wins || []).map(win => [win.id, win]));
+  const removed = units.map(unit => {
+    const win = unit.source === "linked-imap" ? byWin.get(unit.sourceId) : null;
+    return { id: unit.id, email: win?.recipientEmail || win?.mailboxEmail || null };
+  });
+  state.removalNotices ||= [];
+  state.removalNotices.push({ id: randomUUID(), name: product.name, sku: product.sku, removed, sent: 0 });
+}
+
+export function setShopListingQuantity(state, productId, quantity, now = Date.now()) {
+  const product = state.products.find(row => row.id === productId);
+  if (!product) throw new ShopError("Product not found.", 404);
+  if (quantity !== null && !validInt(quantity, 0, 10000)) {
+    throw new ShopError("Set a whole-number quantity from 0 to 10,000, or choose all eligible units.");
+  }
+  const before = listingInventory(state, now).get(productId).posted;
+  if (quantity === null) delete product.listingLimit;
+  else product.listingLimit = { quantity, id: randomUUID() };
+  const inventory = listingInventory(state, now).get(productId);
+  const visible = new Set(inventory.posted.map(unit => unit.id));
+  const removed = before.filter(unit => !visible.has(unit.id));
+  if (product.active && state.categories.some(category => category.id === product.categoryId && category.active)) {
+    queueRemovedStock(state, product, removed);
+  }
+  return { ready: inventory.units.length, posted: inventory.posted.length, removed: removed.length };
+}
+
+export function removeShopAllocation(state, unit) {
+  const product = state.products.find(row => row.id === unit.productId);
+  if (product) queueRemovedStock(state, product, [unit]);
+  unit.status = "removed";
 }
 
 export function shopCatalog(state, now = Date.now()) {
   const categories = state.categories.filter(row => row.active);
-  const available = new Map();
-  for (const item of sellableUnits(state, now)) {
-    const stock = available.get(item.productId) || { available: 0, expiresAt: item.expiresAt };
-    stock.available++;
-    if (item.expiresAt < stock.expiresAt) stock.expiresAt = item.expiresAt;
-    available.set(item.productId, stock);
-  }
+  const inventory = listingInventory(state, now);
   const products = state.products
-    .filter(product => product.active && available.has(product.id) && categories.some(c => c.id === product.categoryId))
-    .map(product => ({ ...product, ...available.get(product.id), ...quoteRaffleProduct(product, 1, state.discounts, now) }));
+    .filter(product => product.active && inventory.get(product.id).posted.length && categories.some(c => c.id === product.categoryId))
+    .map(product => {
+      const { listingLimit, ...listing } = product;
+      const units = inventory.get(product.id).posted;
+      return { ...listing, available: units.length, expiresAt: units[0].expiresAt,
+        ...quoteRaffleProduct(product, 1, state.discounts, now) };
+    });
   const saleIds = new Set(products.map(product => product.discountId));
   const discounts = state.discounts.filter(discount => discount.scope === "store" && saleIds.has(discount.id));
   return { categories, products, discounts };
@@ -105,6 +163,7 @@ export function saveShopSetting(state, table, input, id = randomUUID()) {
   if (!name || typeof input.active !== "boolean") throw new ShopError("Enter a name and activation status.");
   const row = { id, name, active: input.active };
   if (table === "products") {
+    if (current?.listingLimit) row.listingLimit = current.listingLimit;
     const sku = cleanText(input.sku, 64).toUpperCase();
     const retailer = cleanText(input.retailer, 60);
     const shipping = cleanText(input.shipping, 200);
@@ -199,7 +258,7 @@ export function reserveShopOrder(state, account, cart, requestId, now = Date.now
     throw new ShopError("Finish or cancel your existing checkout before starting another.", 409);
   }
   const catalog = shopCatalog(state, now);
-  const availableUnits = sellableUnits(state, now);
+  const inventory = listingInventory(state, now);
   const seen = new Set();
   const lines = cart.map(line => {
     const { productId, quantity } = line ?? {};
@@ -207,8 +266,7 @@ export function reserveShopOrder(state, account, cart, requestId, now = Date.now
     seen.add(productId);
     const product = catalog.products.find(row => row.id === productId);
     if (!product || product.available < quantity) throw new ShopError("A selected product has insufficient inventory.", 409);
-    const units = availableUnits.filter(row => row.productId === productId)
-      .sort((a, b) => a.expiresAt.localeCompare(b.expiresAt)).slice(0, quantity);
+    const units = inventory.get(productId).posted.slice(0, quantity);
     return { productId, sku: product.sku, name: product.name, quantity, unitCents: product.unitCents,
       discountId: product.discountId, allocationIds: units.map(unit => unit.id) };
   });
@@ -219,9 +277,11 @@ export function reserveShopOrder(state, account, cart, requestId, now = Date.now
   const order = { id: randomUUID(), accountId, discordUserId: String(account.discordUserId), email: account.email,
     fingerprint, requestId, lines, totalCents, status: "creating", createdAt: now,
     stripeExpiresAt: Math.floor(now / 1000) + 35 * 60 };
+  const limits = new Map(state.products.map(product => [product.id, product.listingLimit?.id]));
   const ids = new Set(lines.flatMap(line => line.allocationIds));
   for (const unit of state.allocations) {
-    if (ids.has(unit.id)) Object.assign(unit, { status: "reserved", orderId: order.id });
+    if (!ids.has(unit.id)) continue;
+    Object.assign(unit, { status: "reserved", orderId: order.id, listingLimitId: limits.get(unit.productId) });
   }
   state.orders.push(order);
   return order;
