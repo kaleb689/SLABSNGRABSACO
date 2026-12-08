@@ -111,6 +111,27 @@ function catalogForm(form, table, item = {}) {
   }));
 }
 
+function listingQuantityForm(product) {
+  const totals = state.listingQuantities?.[product.id];
+  const details = node("details");
+  details.append(node("summary", "Set posted quantity"));
+  if (totals) details.append(node("p", totals.posted + " posted · " + (totals.ready - totals.posted) + " held · SKU " + product.sku));
+  const form = node("form", undefined, "shop-form");
+  control(form, "Units to post (0 or All allowed)", "quantity", {
+    value: totals?.remaining ?? "All", maxlength: 5, pattern: "(?:[0-9]{1,5}|[Aa][Ll][Ll])"
+  });
+  submit(form, "Save posted quantity", async fields => {
+    const raw = String(fields.get("quantity")).trim();
+    const result = await request(api + "/inventory/" + product.id + "/listing-quantity", "PUT", {
+      quantity: raw.toLowerCase() === "all" ? null : Number(raw)
+    });
+    await load();
+    notify(result.posted + " of " + result.ready + " eligible units posted.");
+  });
+  details.append(form);
+  return details;
+}
+
 function renderCatalog(table, formId) {
   catalogForm($(formId), table, table === "products" ? productDraft : undefined);
   $(table).replaceChildren(...state[table].map(item => {
@@ -121,6 +142,7 @@ function renderCatalog(table, formId) {
     const form = node("form");
     catalogForm(form, table, item);
     details.append(form);
+    if (table === "products") details.append(listingQuantityForm(item));
     return details;
   }));
   if (!state[table].length) $(table).append(node("p", "No entries yet."));
@@ -215,9 +237,11 @@ function renderWins() {
   const now = Date.now();
   function renderWinDetail(win) {
     const card = node("div", undefined, "queue-item");
-    card.append(node("p", win.source + " · Received " + easternDate(win.receivedAt)),
+    card.append(node("p", "Selection notice · " + win.source + " · Received " + easternDate(win.receivedAt)),
       node("p", winEmailLabel(win)),
-      node("p", win.review ? (win.review.automatic ? "Listed automatically" : win.review.status) : "Inventory expires " + easternDate(win.expiresAt)));
+      node("p", state.allocations.some(unit => unit.source === "linked-imap" && unit.sourceId === win.id && unit.status === "sold")
+        ? "Purchased in Raffle Shop"
+        : win.review ? (win.review.automatic ? "Listed automatically" : win.review.status) : "Inventory expires " + easternDate(win.expiresAt)));
     if (Date.parse(win.expiresAt) <= Date.now()) return card;
     if (!win.recipientEmail) {
       card.append(node("p", "A verified recipient email is required before this win can deliver a code phrase."));
@@ -308,7 +332,7 @@ function renderWins() {
       card.append(action("Edit shop listing", () => {
         catalogForm($("product-form"), "products", product);
         $("product-form").elements.price.focus();
-      }));
+      }), listingQuantityForm(product));
     } else if (pending) {
       card.append(action("Create shop listing", () => startWinProduct({
         ...sample, item: item.item, sku: sample.sku || sample.verifiedSku, imageUrl, productUrl
@@ -322,7 +346,7 @@ function renderWins() {
     card.append(details);
     return card;
   }));
-  if (!state.wins.length) root.append(node("p", "No recognized wins yet."));
+  if (!state.wins.length) root.append(node("p", "No confirmed selection notices in the current scan window."));
 }
 
 async function load() {

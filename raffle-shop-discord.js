@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { shopCatalog, snowflake, ShopError } from "./raffle-shop-store.js";
+import { shopCatalog, snowflake, setShopListingQuantity, ShopError } from "./raffle-shop-store.js";
 import { paidWinPhrases } from "./raffle-shop-fulfillment.js";
 
 const money = cents => "$" + (cents / 100).toFixed(2);
@@ -75,6 +75,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
   let discord;
   const views = new Map();
   const dmInFlight = new Set();
+  let removalsInFlight = false;
   const shopUrl = baseUrl + "/target-raffle-club.html";
   const status = () => discord ? { ready: true, guildId: discord.guildId, channelId: discord.channelId } : { ready: false };
   function newView(userId) {
@@ -101,7 +102,8 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
       embeds: [{ title: "Raffle Shop", color: 0x5865f2,
         description: "Browse products, check prices and availability, and manage your cart. Link Discord to your SLABSNGRABSACO account to buy and view your orders." }],
       components: [row(button("Browse store", "open", 1),
-        { type: 2, style: 5, label: "Open shop website", url: shopUrl })],
+        { type: 2, style: 5, label: "Open shop website", url: shopUrl },
+        button("Set shop quantity", "owner-quantity"))],
       allowed_mentions: allowedMentions
     };
     const route = "/channels/" + channel.id + "/messages";
@@ -139,6 +141,29 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
       components: [row({ type: 4, style: 1, custom_id: "value", label, max_length: max, required: true })]
     });
     try {
+      if (action === "owner-quantity" || action === "owner-quantity-submit") {
+        if (userId !== discord.ownerId) return await reply("Only the Discord server owner can change shop quantities.");
+        if (action === "owner-quantity") return await respond(9, {
+          title: "Set shop quantity", custom_id: "raffleshop:owner-quantity-submit",
+          components: [
+            row({ type: 4, style: 1, custom_id: "sku", label: "Product SKU", max_length: 64, required: true }),
+            row({ type: 4, style: 1, custom_id: "quantity", label: "Units to post (0 or ALL allowed)", max_length: 5, required: true })
+          ]
+        });
+        const inputs = (d.data.components || []).flatMap(component => component.components || [component.component]);
+        const sku = String(inputs.find(input => input?.custom_id === "sku")?.value || "").trim().toUpperCase();
+        const amount = String(inputs.find(input => input?.custom_id === "quantity")?.value || "").trim().toUpperCase();
+        if (amount !== "ALL" && !/^\d{1,5}$/.test(amount)) return await reply("Enter a whole number from 0 to 10,000 or ALL.");
+        try {
+          const result = await store.change(state =>
+            setShopListingQuantity(state, state.products.find(product => product.sku === sku)?.id, amount === "ALL" ? null : Number(amount)));
+          void notifyRemovedStock();
+          return await reply("SKU " + safe(sku) + " · " + result.posted + " of " + result.ready + " eligible units posted.");
+        } catch (error) {
+          if (error instanceof ShopError) return await reply(error.message);
+          throw error;
+        }
+      }
       const view = action === "open" ? newView(userId) : views.get(viewId);
       if (!view || view.userId !== userId || Date.now() - view.createdAt > 1800000) {
         return await reply("This store view expired. Open the store again.");
@@ -202,6 +227,42 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
     }
     return true;
   }
+  async function notifyRemovedStock() {
+    if (!discord || !snowflake(discord.ownerId) || removalsInFlight) return;
+    removalsInFlight = true;
+    try {
+      const { removalNotices = [] } = await store.read();
+      if (!removalNotices.length) return;
+      const dm = await discord.api("/users/@me/channels", "POST", { recipient_id: discord.ownerId });
+      const chunkSize = 5;
+      for (const notice of removalNotices) {
+        for (let index = notice.sent; index < notice.removed.length; index += chunkSize) {
+          const chunk = notice.removed.slice(index, index + chunkSize);
+          const rows = chunk.map(unit => "• " + (unit.email ? safe(unit.email) : "No source email recorded for unit " + unit.id));
+          const nonce = createHash("sha256").update(notice.id).update(String(index)).digest("hex").slice(0, 24);
+          await discord.api("/channels/" + dm.id + "/messages", "POST", {
+            content: "**Removed from Raffle Shop availability**\n" + safe(notice.name) + " · " + safe(notice.sku) +
+              "\n" + rows.join("\n"),
+            allowed_mentions: allowedMentions, nonce, enforce_nonce: true
+          });
+          await store.change(state => {
+            const current = state.removalNotices.find(item => item.id === notice.id);
+            if (!current) return;
+            current.sent = index + chunk.length;
+            if (current.sent === current.removed.length) {
+              state.removalNotices = state.removalNotices.filter(item => item.id !== notice.id);
+            }
+            return true;
+          });
+        }
+      }
+    } catch (error) {
+      console.error("Raffle Shop owner inventory notice failed:", error.name);
+    } finally {
+      removalsInFlight = false;
+    }
+  }
+
   async function fulfill(order) {
     if (!discord || order.discordDeliveredAt || dmInFlight.has(order.id)) return;
     dmInFlight.add(order.id);
@@ -245,5 +306,5 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
       dmInFlight.delete(order.id);
     }
   }
-  return { provision, handle, fulfill, status };
+  return { provision, handle, fulfill, notifyRemovedStock, status };
 }

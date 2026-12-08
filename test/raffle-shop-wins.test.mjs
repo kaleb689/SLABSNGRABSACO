@@ -16,11 +16,15 @@ const message = { subject: "You were selected in the Target raffle", sender: "or
 
 test("linked mail detects explicit retailer wins and extracts product and SKU", () => {
   assert.deepEqual(identifyRaffleWin(message, [product]), {
-    retailer: "Target", productIds: ["box"], sku: "94888888", item: "Elite Trainer Box",
+    retailer: "Target", selectionNotice: true, productIds: ["box"], sku: "94888888", item: "Elite Trainer Box",
     receivedAt, expiresAt: "2026-12-08T16:00:00.000Z"
   });
   assert.equal(identifyRaffleWin({ ...message, subject: "You were not selected", text: "Raffle result" }, [product]), null);
   assert.equal(identifyRaffleWin({ ...message, subject: "You joined the raffle" }, [product]), null);
+  assert.equal(identifyRaffleWin({ ...message, subject: "Your order is confirmed",
+    text: "You were selected in the drawing!\n" + message.text }, [product]), null);
+  assert.equal(identifyRaffleWin({ ...message, subject: "You were selected in the drawing! Your order is confirmed" }, [product]), null);
+  assert.equal(identifyRaffleWin({ ...message, subject: "You were selected in the drawing! 🎉" }, [product]).selectionNotice, true);
   assert.equal(identifyRaffleWin({ ...message, sender: "orders@target.com.example.com" }, [product]), null);
 });
 
@@ -51,7 +55,7 @@ test("Target win product cards identify a SKU and item from the linked image", (
 test("rescans enrich existing wins and publish completion without duplicating inventory", async () => {
   const state = { products: [], wins: [] };
   const receipt = new Date();
-  const envelope = { from: [{ address: "orders@target.com" }], subject: "You won the raffle",
+  const envelope = { from: [{ address: "orders@target.com" }], subject: "You were selected in the drawing!",
     messageId: "<linked-win-extraction-test@target.com>" };
   let body = "You won the raffle.";
   const makeClient = () => Object.assign(new EventEmitter(), {
@@ -80,6 +84,7 @@ test("rescans enrich existing wins and publish completion without duplicating in
   assert.equal((await pending).wins, 1);
   assert.equal(state.wins[0].item, "");
   assert.equal(scanner.status().running, false);
+  delete state.wins[0].selectionNotice;
   const initialRevision = scanner.status().revision;
   assert.deepEqual(scanner.status().progress, { total: 1, completed: 1 });
   body = '<p>You won the raffle.</p><a href="https://www.target.com/p/box/-/A-94888888">' +
@@ -87,6 +92,7 @@ test("rescans enrich existing wins and publish completion without duplicating in
   const refreshed = await scanner.sync();
   assert.equal(refreshed.wins, 0);
   assert.equal(refreshed.updated, 1);
+  assert.equal(state.wins[0].selectionNotice, true);
   assert.equal(state.wins.length, 1);
   assert.equal(state.wins[0].sku, "94888888");
   assert.notEqual(scanner.status().revision, initialRevision);
@@ -208,9 +214,9 @@ test("saving a price auto-lists one unexpired, verified exact match and leaves a
     products: [{ ...product, active: true, categoryId: "cards", priceCents: 500 }],
     categories: [{ id: "cards", active: true }], allocations: [],
     wins: [
-      { id: "exact", retailer: "Target", sku: product.sku, authenticated: true, recipientEmail: "owner@example.test", receivedAt,
+      { id: "exact", retailer: "Target", sku: product.sku, selectionNotice: true, authenticated: true, recipientEmail: "owner@example.test", receivedAt,
         expiresAt: nextDayEasternExpiration(receivedAt) },
-      { id: "ambiguous", retailer: "Target", item: "Pokémon TCG: 30t...", authenticated: true, recipientEmail: "owner@example.test", receivedAt,
+      { id: "ambiguous", retailer: "Target", item: "Pokémon TCG: 30t...", selectionNotice: true, authenticated: true, recipientEmail: "owner@example.test", receivedAt,
         expiresAt: nextDayEasternExpiration(receivedAt) },
       { id: "unsigned", retailer: "Target", sku: product.sku, recipientEmail: "owner@example.test", receivedAt,
         expiresAt: nextDayEasternExpiration(receivedAt) }
