@@ -1,5 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { shopCatalog, snowflake, ShopError } from "./raffle-shop-store.js";
+import { paidWinPhrases } from "./raffle-shop-fulfillment.js";
 
 const money = cents => "$" + (cents / 100).toFixed(2);
 const timestamp = iso => "<t:" + Math.floor(new Date(iso).getTime() / 1000) + ":f> (<t:" +
@@ -70,7 +71,7 @@ export function discordShopCatalog(catalog, view) {
   return { embeds, components, allowed_mentions: allowedMentions };
 }
 
-export function createShopDiscord({ store, baseUrl, findAccount, getCart, updateCart, getOrders }) {
+export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, getCart, updateCart, getOrders }) {
   let discord;
   const views = new Map();
   const dmInFlight = new Set();
@@ -207,7 +208,25 @@ export function createShopDiscord({ store, baseUrl, findAccount, getCart, update
     try {
       const account = await findAccount(order.discordUserId);
       if (!account || String(account.id) !== order.accountId) return;
+      const state = await store.read();
+      const completed = state.orders.find(item => item.id === order.id);
+      if (completed?.status !== "paid" || completed.discordDeliveredAt) return;
+      const phrases = paidWinPhrases(state, completed, phraseCodec);
       const dm = await discord.api("/users/@me/channels", "POST", { recipient_id: order.discordUserId });
+      // One message per purchased win gives every phrase a stable idempotency key.
+      for (const phrase of phrases) {
+        const nonce = createHash("sha256").update(order.id).update(phrase.id).digest("hex").slice(0, 24);
+        await discord.api("/channels/" + dm.id + "/messages", "POST", {
+          content: "Raffle Shop fulfillment · " + order.id.slice(0, 8) + "\n```\n" + phrase.pair + "\n```",
+          allowed_mentions: allowedMentions, nonce, enforce_nonce: true
+        });
+        await store.change(latest => {
+          const current = latest.orders.find(item => item.id === order.id && item.status === "paid");
+          if (!current) return;
+          current.phraseDeliveredIds = [...new Set([...(current.phraseDeliveredIds || []), phrase.id])];
+          return true;
+        });
+      }
       const summary = order.lines.slice(0, 8).map(line => line.quantity + "× " + safe(line.name.slice(0, 80)));
       const prefix = "**Raffle Shop order confirmed** · " + order.id.slice(0, 8) + "\n";
       const sent = await discord.api("/channels/" + dm.id + "/messages", "POST", {

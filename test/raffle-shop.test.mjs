@@ -9,6 +9,7 @@ import { registerRaffleShop } from "../raffle-shop.js";
 import { nextDayEasternExpiration } from "../raffle-shop-expiration.js";
 import { readAllocationManifest } from "../raffle-shop-imap.js";
 import { createShopStore, importShopAllocation, shopCatalog } from "../raffle-shop-store.js";
+import { createPhraseCodec } from "../raffle-shop-fulfillment.js";
 
 const linkedAt = "2026-10-01T00:00:00.000Z";
 const accounts = [
@@ -68,7 +69,7 @@ async function setup(t) {
     }
   } } };
   const service = registerRaffleShop({ app, stripe, dataDir, baseUrl: "https://slabsngrabsaco.example",
-    getAccounts: async () => accounts, runTimers: false,
+    getAccounts: async () => accounts, phraseCodec: createPhraseCodec("test-only-raffle-key"), runTimers: false,
     requireCustomer(req, res, next) {
       req.customerAccount = accounts.find(account => account.id === req.get("x-test-account"));
       if (!req.customerAccount) return res.sendStatus(401);
@@ -219,6 +220,26 @@ test("checkout keeps Heavy Hitters and UPC purchases tied to their own win email
   assert.equal((await approve("heavy-win", upc.id)).status, 409);
   assert.equal((await approve("upc-win", upc.id)).status, 200);
   assert.equal((await approve("heavy-win", heavy.id)).status, 200);
+  assert.equal((await admin()).data.allocations.find(unit => unit.sourceId === "heavy-win").status, "awaiting-phrase");
+  const fulfill = (win, fulfillmentPhrase) => admin("/wins/" + win + "/fulfillment", "PUT", { fulfillmentPhrase });
+  assert.equal((await fulfill("upc-win", "demo UPC phrase")).status, 200);
+  assert.equal((await fulfill("heavy-win", "demo Heavy Hitters phrase")).status, 200);
+  assert.doesNotMatch(JSON.stringify((await store.read()).wins), /demo (?:UPC|Heavy Hitters) phrase/);
+  assert.doesNotMatch(JSON.stringify((await admin()).data), /demo (?:UPC|Heavy Hitters) phrase|fulfillmentPhrase/);
+  const deliveries = [];
+  await service.discord.provision({
+    guildId: "444444444444444444", appId: "555555555555555555",
+    channels: [{ id: "666666666666666666", type: 0, name: "raffle-shop" }],
+    async api(route, method, body) {
+      if (route === "/users/@me/channels") {
+        assert.equal(body.recipient_id, accounts[0].discordUserId);
+        return { id: "private-buyer-dm" };
+      }
+      if (route === "/channels/private-buyer-dm/messages" && method === "POST") deliveries.push(body.content);
+      return { id: "777777777777777777" };
+    }
+  });
+
   await store.change(state => {
     importShopAllocation(state, { source: "linked-imap", sourceId: "legacy-bad-match", sku: heavy.sku, receivedAt, quantity: 1 });
     state.wins.push({ id: "legacy-bad-match", sku: upc.sku, retailer: "Target", receivedAt,
@@ -229,10 +250,19 @@ test("checkout keeps Heavy Hitters and UPC purchases tied to their own win email
   await customer("buyer", "/cart", "PUT", { productId: heavy.id, quantity: 1 });
   const purchase = await customer("buyer", "/checkout", "POST", { requestId: "purchase-heavy", totalCents: 500 });
   assert.equal(purchase.status, 200);
+  assert.deepEqual(deliveries, []);
+  assert.equal((await fulfill("heavy-win", "cannot edit after reservation")).status, 409);
   const session = [...sessions.values()][0];
-  await service.onStripeEvent({ type: "checkout.session.completed", data: { object: {
+  const event = { type: "checkout.session.completed", data: { object: {
     ...session, status: "complete", payment_status: "paid", url: null
-  } } });
+  } } };
+  await service.onStripeEvent(event);
+  for (let attempts = 0; attempts < 30 && !(await store.read()).orders[0].discordDeliveredAt; attempts++) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  await service.onStripeEvent(event);
+  assert.equal(deliveries.filter(text => text.includes("heavy-inbox@example.test:demo Heavy Hitters phrase")).length, 1);
+  assert.doesNotMatch(deliveries.join("\n"), /upc-inbox|demo UPC phrase/);
   const snapshot = (await admin()).data;
   assert.equal(snapshot.orders[0].emailSources[0].sources[0].recipientEmail, "heavy-inbox@example.test");
   assert.equal(snapshot.orders[0].emailSources[0].sku, heavy.sku);
