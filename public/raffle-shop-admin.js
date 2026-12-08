@@ -189,7 +189,7 @@ function renderWinStatus() {
       : "Waiting for the first linked inbox scan.");
   const diagnostics = lastResult?.diagnostics;
   if (!running && diagnostics) {
-    $("win-scan-status").textContent += " · " + diagnostics.selectionNotices + " selection notices found · " + diagnostics.examined + " candidate emails checked";
+    $("win-scan-status").textContent += " · " + diagnostics.selectionNotices + " selection notices found · " + (diagnostics.possibleNotices || 0) + " possible wins for review · " + diagnostics.examined + " candidate emails checked";
     if (diagnostics.oversized) $("win-scan-status").textContent += " · " + diagnostics.oversized + " oversized emails skipped";
     if (diagnostics.parseErrors) $("win-scan-status").textContent += " · " + diagnostics.parseErrors + " unreadable emails skipped";
     if (diagnostics.partialInboxes) $("win-scan-status").textContent += " · " + diagnostics.partialInboxes + " partial inbox results retained";
@@ -244,7 +244,7 @@ function renderWins() {
   const now = Date.now();
   function renderWinDetail(win) {
     const card = node("div", undefined, "queue-item");
-    card.append(node("p", "Selection notice · " + win.source + " · Received " + easternDate(win.receivedAt)),
+    card.append(node("p", (win.possibleSelection && !win.selectionNotice ? "Possible selection — review original email · " : "Selection notice · ") + win.source + " · Received " + easternDate(win.receivedAt)),
       node("p", winEmailLabel(win)),
       node("p", state.allocations.some(unit => unit.source === "linked-imap" && unit.sourceId === win.id && unit.status === "sold")
         ? "Purchased in Raffle Shop"
@@ -276,8 +276,12 @@ function renderWins() {
       await request(api + "/wins/" + win.id + "/review", "POST", { dismiss: true });
       await load();
     }));
+    if (win.possibleSelection && !win.selectionNotice) {
+      card.append(node("p", "This email may be a win but is not a confirmed selection. Check the original retailer email; no inventory can be added from this record."), dismiss);
+      return card;
+    }
     if (!choices.length) {
-      card.append(dismiss);
+      card.append(node("p", "No matching shop listing yet. Use Create shop listing on this product, then review the win."), dismiss);
       return card;
     }
     const form = node("form", undefined, "shop-form");
@@ -317,9 +321,12 @@ function renderWins() {
     const item = wins.find(win => win.item && !/(?:\.\.\.|…)\s*$/.test(win.item)) || sample;
     const imageUrl = product?.imageUrl || wins.find(win => win.imageUrl)?.imageUrl;
     const productUrl = product?.productUrl || wins.find(win => win.productUrl)?.productUrl;
-    const pending = wins.filter(win => !win.review && Date.parse(win.expiresAt) > now).length;
-    const listed = wins.filter(win => win.review?.status === "stocked").length;
-    const summary = [wins.length + (wins.length === 1 ? " win" : " wins")];
+    const confirmed = wins.filter(win => win.selectionNotice);
+    const possible = wins.filter(win => win.possibleSelection && !win.selectionNotice && !win.review).length;
+    const pending = confirmed.filter(win => !win.review && Date.parse(win.expiresAt) > now).length;
+    const listed = confirmed.filter(win => win.review?.status === "stocked").length;
+    const summary = [confirmed.length + (confirmed.length === 1 ? " win" : " wins")];
+    if (possible) summary.push(possible + " possible — review required");
     if (pending) summary.push(pending + " awaiting review");
     if (listed) summary.push(listed + " added to inventory");
     if (product) summary.push(money(product.priceCents));
@@ -348,12 +355,12 @@ function renderWins() {
     const details = node("details");
     details.dataset.winGroup = key;
     details.open = open.has(key);
-    details.append(node("summary", "View " + wins.length + (wins.length === 1 ? " win email" : " win emails")),
+    details.append(node("summary", "View " + wins.length + (wins.length === 1 ? " raffle email" : " raffle emails")),
       ...wins.map(renderWinDetail));
     card.append(details);
     return card;
   }));
-  if (!state.wins.length) root.append(node("p", "No confirmed selection notices in the current scan window."));
+  if (!state.wins.length) root.append(node("p", "No confirmed or possible selection notices in the current scan window."));
 }
 
 async function load() {

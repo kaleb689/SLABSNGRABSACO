@@ -68,6 +68,13 @@ function cleanProductTitle(value) {
   return String(value || "").replace(/https?:\/\/\S+|[^\s@]+@[^\s@]+/gi, "").replace(/\s+/g, " ").trim().slice(0, 160);
 }
 const selectionSubject = /^(?:congratulations[!:.]\s+)?you(?: were| have been|['’]ve been) selected (?:in|for) (?:the|our|a) (?:(?:target|walmart|pok[eé]mon center|costco|sam['’]s club) )?(?:drawing|draw|raffle|lottery)[\s.!🎉]*$/iu;
+// Positive notices are independent of catalog names. Less certain formats remain
+// visible to the owner as review-only candidates, never as sellable stock.
+const alternateSelectionSubject = /^(?:congratulations[!:.]\s+)?(?:you(?:['’]ve| have)? won|you(?: were| have been|['’]ve been) chosen (?:in|for|from)) (?:the|our|a) (?:(?:target|walmart|pok[eé]mon center|costco|sam['’]s club) )?(?:drawing|draw|raffle|lottery)[\s.!🎉]*$/iu;
+const nonWinSubject = /\b(?:not (?:been )?selected|not chosen|not a winner|did(?: not|n['’]t) win|unsuccessful|(?:joined|entered|registered for) (?:the|our|a)|entry (?:confirmed|received|successful)|order (?:is |has been )?(?:confirmed|placed|cancell?ed|shipped|delivered)|payment (?:confirmed|failed)|shipping confirmation|out for delivery)\b/i;
+const raffleContext = /\b(?:drawing|draw|raffle|lottery|selection|winner)\b/i;
+const positiveBody = /\b(?:you(?: were| have been|['’]ve been) (?:selected|chosen)(?: in| for| from)?|you(?:['’]ve| have)? won|you are (?:a|the) winner)\b/i;
+const negativeBody = /\b(?:not (?:been )?(?:selected|chosen)|did(?: not|n['’]t) win|not a winner|entry (?:confirmed|received))\b/i;
 const normalize = text => String(text || "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 const hash = (...fields) => createHash("sha256").update(JSON.stringify(fields)).digest("hex");
 const emailAddress = value => {
@@ -82,7 +89,11 @@ export function identifyRaffleWin({ subject, sender, text, html, receivedAt }, p
   const retailer = retailers.find(([root]) => domain === root || domain.endsWith("." + root))?.[1];
   const body = String(text || "").slice(0, 36000).replace(/[’]/g, "'");
   const header = String(subject || "").normalize("NFKC").trim().replace(/\s+/g, " ");
-  if (!retailer || !Number.isFinite(receivedAt) || !selectionSubject.test(header)) return null;
+  if (!retailer || !Number.isFinite(receivedAt) || nonWinSubject.test(header)) return null;
+  const confirmed = selectionSubject.test(header) || alternateSelectionSubject.test(header);
+  const possible = !confirmed && (raffleContext.test(header) || /\b(?:congratulations|chosen|selected|purchase opportunity|purchase window)\b/i.test(header)) &&
+    raffleContext.test(header + " " + body) && positiveBody.test(header + " " + body) && !negativeBody.test(body);
+  if (!confirmed && !possible) return null;
 
   const textKey = " " + normalize(header + " " + body) + " ";
   const links = retailer === "Target" ? targetProductLinks(html) : new Map();
@@ -111,7 +122,7 @@ export function identifyRaffleWin({ subject, sender, text, html, receivedAt }, p
   });
   const labeledProduct = body.match(/^\s*(?:product(?: name)?|item(?: name)?|selected item)\s*:\s*([^\r\n]{4,160})/im)?.[1];
   const title = cleanProductTitle(labeledProduct || links.get(sku) || drawing.title);
-  return { retailer, selectionNotice: true, productIds: candidates.map(row => row.id), sku,
+  return { retailer, selectionNotice: confirmed, ...(possible ? { possibleSelection: true } : {}), productIds: candidates.map(row => row.id), sku,
     item: title || (candidates.length ? candidates.map(row => row.name).join(" / ").slice(0, 160) : ""),
     ...(drawing.imageUrl ? { imageUrl: drawing.imageUrl } : {}),
     ...(productUrl ? { productUrl } : {}),
@@ -126,6 +137,7 @@ export function approveRaffleWin(state, id, input, now = Date.now()) {
     win.review = { status: "dismissed", at: now };
     return win.review;
   }
+  if (win.possibleSelection && !win.selectionNotice) throw new ShopError("This is a possible win, not a confirmed selection notice. Verify the original retailer notice before adding inventory.", 409);
   if (input.authorized !== true) throw new ShopError("Confirm the stock is authorized for this shop.");
   if (Date.parse(win.expiresAt) <= now) throw new ShopError("This win’s inventory window has expired.", 409);
   const product = state.products.find(row => row.id === input.productId);
@@ -193,7 +205,7 @@ export function createLinkedWinScanner({ store, getSources }) {
         const now = Date.now();
         const cutoff = Math.max(now - 7 * day, Date.parse(source.sinceAt || "") || 0);
         const uids = await client.search({
-          since: new Date(cutoff - day), or: ["raffle", "drawing", "lottery", "selected", "winner", "you won"]
+          since: new Date(cutoff - day), or: ["raffle", "drawing", "lottery", "selected", "winner", "you won", "chosen", "congratulations", "selection", "purchase opportunity", "purchase window"]
             .map(subject => ({ subject }))
         }, { uid: true });
         if (!uids?.length) return;
@@ -218,12 +230,13 @@ export function createLinkedWinScanner({ store, getSources }) {
             diagnostics.examined++;
             const win = identifyRaffleWin({ sender, subject, receivedAt, text: parsed.text, html: parsed.html }, products);
             if (!win) { diagnostics.notSelection++; continue; }
-            diagnostics.selectionNotices++;
+            if (win.selectionNotice) diagnostics.selectionNotices++;
+            else diagnostics.possibleNotices++;
             const messageKey = message.envelope?.messageId || hash(sender, subject, parsed.text);
             const recipients = [...new Set((message.envelope?.to || []).map(item => emailAddress(item.address)).filter(Boolean))];
             const mailboxEmail = emailAddress(source.mailboxEmail);
             const recipientEmail = recipients.length === 1 ? recipients[0] : "";
-            const authenticated = await authenticateRaffleWin(message.source,
+            const authenticated = win.selectionNotice && await authenticateRaffleWin(message.source,
               { retailer: win.retailer, sender, recipientEmail, messageId: message.envelope?.messageId, subject, parsed, receivedAt });
             if (authenticated) {
               const signedExpiry = nextDayEasternExpiration(parsed.date.getTime());
@@ -253,7 +266,7 @@ export function createLinkedWinScanner({ store, getSources }) {
     const { products } = await store.read();
     const result = { mailboxes: sources.length, scanned: 0, wins: 0, updated: 0, autoStocked: 0, failures: {},
       failedInboxes: [], scannedAt: null,
-      diagnostics: { examined: 0, oversized: 0, parseErrors: 0, notSelection: 0, selectionNotices: 0, partialInboxes: 0 } };
+      diagnostics: { examined: 0, oversized: 0, parseErrors: 0, notSelection: 0, selectionNotices: 0, possibleNotices: 0, partialInboxes: 0 } };
     progress = { completed: 0, total: sources.length };
     let cursor = 0;
     async function worker() {
@@ -293,6 +306,7 @@ export function createLinkedWinScanner({ store, getSources }) {
               }
               // Preserve the original ID for inventory units already tied to this notice.
               byMessage.set(win.messageIdentity, existing);
+              if (existing.selectionNotice && !win.selectionNotice) continue;
               if (existing.authenticated && !win.authenticated) continue;
               if (win.sku && existing.sku && win.sku !== existing.sku) continue;
               const mailboxEmail = existing.mailboxEmail || win.mailboxEmail;
@@ -303,7 +317,7 @@ export function createLinkedWinScanner({ store, getSources }) {
                 (!existing.imageUrl || existing.imageUrl === win.imageUrl)));
               const expiresAt = authenticated && win.authenticated && win.expiresAt < existing.expiresAt ? win.expiresAt : existing.expiresAt;
               const productIds = win.productIds.length ? win.productIds : existing.productIds;
-              const item = existing.item || win.item;
+              const item = !existing.item || (/(?:\.\.\.|…)\s*$/.test(existing.item) && win.item && !/(?:\.\.\.|…)\s*$/.test(win.item)) ? win.item : existing.item;
               const sku = existing.sku || win.sku;
               const imageUrl = existing.imageUrl || win.imageUrl;
               const productUrl = existing.productUrl || (sku === win.sku ? win.productUrl : undefined);
@@ -311,10 +325,10 @@ export function createLinkedWinScanner({ store, getSources }) {
                 state.products.find(product => product.id === existing.review.productId && product.sku === sku &&
                   normalize(product.retailer) === normalize(existing.retailer) && !product.productUrl);
               if (stockedProduct) stockedProduct.productUrl = productUrl;
-              if (stockedProduct || !existing.selectionNotice || authenticated !== Boolean(existing.authenticated) || expiresAt !== existing.expiresAt || existing.messageIdentity !== win.messageIdentity ||
+              if (stockedProduct || Boolean(existing.selectionNotice) !== win.selectionNotice || Boolean(existing.possibleSelection) !== Boolean(win.possibleSelection) || authenticated !== Boolean(existing.authenticated) || expiresAt !== existing.expiresAt || existing.messageIdentity !== win.messageIdentity ||
                   mailboxEmail !== existing.mailboxEmail || recipientEmail !== existing.recipientEmail || item !== existing.item || sku !== existing.sku || imageUrl !== existing.imageUrl || productUrl !== existing.productUrl ||
                   JSON.stringify(productIds) !== JSON.stringify(existing.productIds)) {
-                Object.assign(existing, { authenticated, selectionNotice: true, expiresAt, messageIdentity: win.messageIdentity, mailboxEmail, recipientEmail, item, sku, productIds, ...(imageUrl ? { imageUrl } : {}), ...(productUrl ? { productUrl } : {}) });
+                Object.assign(existing, { authenticated, selectionNotice: win.selectionNotice, possibleSelection: Boolean(win.possibleSelection), expiresAt, messageIdentity: win.messageIdentity, mailboxEmail, recipientEmail, item, sku, productIds, ...(imageUrl ? { imageUrl } : {}), ...(productUrl ? { productUrl } : {}) });
                 updated++;
               }
             }

@@ -286,3 +286,24 @@ test("partial inbox failures retain previously read selection notices and report
   assert.equal(result.scanned, 0);
   assert.equal(result.failedInboxes.length, 1);
 });
+
+
+test("new products and alternate raffle subjects do not depend on the existing shop catalog", () => {
+  const unfamiliar = "Brand new collector figure set";
+  const base = { ...message, text: "Product: " + unfamiliar + "\nTCIN: 94999999" };
+  const direct = identifyRaffleWin({ ...base, subject: "Congratulations! You won the Target raffle!" }, []);
+  assert.equal(direct.selectionNotice, true);
+  assert.equal(direct.item, unfamiliar);
+  assert.equal(direct.sku, "94999999");
+  assert.deepEqual(direct.productIds, []);
+  const possible = identifyRaffleWin({ ...base, subject: "Your drawing results are ready",
+    text: "You have been selected in the drawing!\n" + base.text }, []);
+  assert.equal(possible.selectionNotice, false);
+  assert.equal(possible.possibleSelection, true);
+  assert.equal(possible.item, unfamiliar);
+  const state = { products: [product], allocations: [], wins: [{ id: "possible", ...possible }] };
+  assert.throws(() => approveRaffleWin(state, "possible", { authorized: true, productId: "box", quantity: 1 }, receivedAt), /possible win/);
+  assert.equal(autoStockVerifiedWins(state, receivedAt), 0);
+  assert.equal(identifyRaffleWin({ ...base, subject: "Your raffle entry confirmed", text: "You have been selected in the drawing" }, []), null);
+  assert.equal(identifyRaffleWin({ ...base, subject: "Your drawing results", text: "You were not selected" }, []), null);
+});

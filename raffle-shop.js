@@ -278,7 +278,7 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
   }));
 
   const recentWins = state => {
-    const sorted = (state.wins || []).filter(win => win.selectionNotice).sort((a,b) => b.receivedAt - a.receivedAt);
+    const sorted = (state.wins || []).filter(win => win.selectionNotice || win.possibleSelection).sort((a,b) => b.receivedAt - a.receivedAt);
     const now = Date.now();
     const pending = sorted.filter(win => !win.review && Date.parse(win.expiresAt) > now);
     const ids = new Set(pending.map(win => win.id));
