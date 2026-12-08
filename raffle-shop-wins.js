@@ -10,8 +10,8 @@ const mailboxDeadlineMs = 75000;
 function targetProductSku(value) {
   try {
     const url = new URL(value);
-    if (url.protocol === "https:" && /^(?:[a-z0-9-]+\.)*target\.com$/i.test(url.hostname)) {
-      return url.pathname.match(/\/-\/A-(\d{8,10})(?:\/|$)/i)?.[1] || "";
+    if (url.protocol === "https:" && !url.username && !url.password && /^(?:[a-z0-9-]+\.)*target\.com$/i.test(url.hostname)) {
+      return url.pathname.match(/^\/p(?:\/[^/]+)?\/-\/A-(\d{8,10})\/?$/i)?.[1] || "";
     }
   } catch {}
   return "";
@@ -53,7 +53,8 @@ function targetProductLinks(html) {
 
 function targetDrawingProduct(body, html) {
   const section = body.match(/\b(?:product image|selected in the drawing[!\s🎉]*)\b([\s\S]{0,1000}?)\byou have until\b/iu)?.[1] || "";
-  const product = (section.match(/(?:pok[eé]mon (?:trading card game|tcg)|one piece (?:trading )?card game|magic: the gathering|disney lorcana|riftbound)\s*[:–-]?\s*[^\r\n]{2,150}/iu) || [])[0];
+  const product = section.split(/\r?\n/).map(cleanProductTitle).find(line => line.length >= 4 &&
+    /\p{L}/u.test(line) && !/^(?:[\[.( ]*product image\b|shop now\b|my account\b|congratulations\b|hi[ ,]|sku[: #]|tcin[: #])/i.test(line));
   const image = String(html || "").slice(0, 200000).match(
     /https:\/\/target\.scene7\.com\/is\/image\/Target\/(GUEST_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?=[?"'\s<>]|$)/i
   )?.[1];
@@ -84,9 +85,15 @@ export function identifyRaffleWin({ subject, sender, text, html, receivedAt }, p
   const drawing = retailer === "Target" ? targetDrawingProduct(body, html) : {};
   const drawingTitle = normalize(drawing.title).replace(/^(?:pokemon trading card game|pokémon trading card game|pokemon tcg|pokémon tcg) /, "");
   const drawingTruncated = /(?:\.\.\.|…)\s*$/.test(drawing.title || "");
-  const textSku = (body.match(/\b(?:SKU|TCIN|item number)\s*[:#]\s*([a-z0-9][a-z0-9._-]{2,63})\b/i) ||
-    body.match(/\bhttps:\/\/(?:[a-z0-9-]+\.)*target\.com\/[^\s<>]*?\/-\/A-(\d{8,10})\b/i))?.[1]?.toUpperCase() || "";
+  const textSku = body.match(/\b(?:SKU|TCIN|item number)\s*[:#]\s*([a-z0-9][a-z0-9._-]{2,63})\b/i)?.[1]?.toUpperCase() || "";
+  if (retailer === "Target") {
+    for (const url of body.match(/https:\/\/[^\s<>"']+/gi) || []) {
+      const linkedSku = targetProductSkuFromHref(url.replace(/[).,\]]+$/, ""));
+      if (linkedSku && !links.has(linkedSku)) links.set(linkedSku, "");
+    }
+  }
   const sku = textSku || (links.size === 1 ? links.keys().next().value : "");
+  const productUrl = links.has(sku) ? "https://www.target.com/p/-/A-" + sku : "";
   const candidates = products.filter(product => {
     if (normalize(product.retailer) !== normalize(retailer)) return false;
     const productSku = normalize(product.sku);
@@ -103,6 +110,7 @@ export function identifyRaffleWin({ subject, sender, text, html, receivedAt }, p
   return { retailer, productIds: candidates.map(row => row.id), sku,
     item: title || (candidates.length ? candidates.map(row => row.name).join(" / ").slice(0, 160) : ""),
     ...(drawing.imageUrl ? { imageUrl: drawing.imageUrl } : {}),
+    ...(productUrl ? { productUrl } : {}),
     receivedAt, expiresAt: nextDayEasternExpiration(receivedAt) };
 }
 
@@ -122,6 +130,7 @@ export function approveRaffleWin(state, id, input, now = Date.now()) {
   const allocation = importShopAllocation(state, { source: "linked-imap", sourceId: win.id,
     sku: product.sku, quantity: input.quantity, receivedAt: win.receivedAt }, now);
   if (!allocation) throw new ShopError("This inventory was already imported.", 409);
+  if (!product.productUrl && win.productUrl && product.sku === win.sku) product.productUrl = win.productUrl;
   win.review = { status: "stocked", at: now, productId: product.id, quantity: allocation.added };
   return win.review;
 }
@@ -218,9 +227,14 @@ export function createLinkedWinScanner({ store, getSources }) {
               const item = existing.item || win.item;
               const sku = existing.sku || win.sku;
               const imageUrl = existing.imageUrl || win.imageUrl;
-              if (item !== existing.item || sku !== existing.sku || imageUrl !== existing.imageUrl ||
+              const productUrl = existing.productUrl || (sku === win.sku ? win.productUrl : undefined);
+              const stockedProduct = existing.review?.status === "stocked" && productUrl &&
+                state.products.find(product => product.id === existing.review.productId && product.sku === sku &&
+                  normalize(product.retailer) === normalize(existing.retailer) && !product.productUrl);
+              if (stockedProduct) stockedProduct.productUrl = productUrl;
+              if (stockedProduct || item !== existing.item || sku !== existing.sku || imageUrl !== existing.imageUrl || productUrl !== existing.productUrl ||
                   JSON.stringify(productIds) !== JSON.stringify(existing.productIds)) {
-                Object.assign(existing, { item, sku, productIds, ...(imageUrl ? { imageUrl } : {}) });
+                Object.assign(existing, { item, sku, productIds, ...(imageUrl ? { imageUrl } : {}), ...(productUrl ? { productUrl } : {}) });
                 updated++;
               }
             }

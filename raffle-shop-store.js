@@ -90,12 +90,29 @@ export function saveShopSetting(state, table, input, id = randomUUID()) {
       }
       imageUrl = url.href;
     }
+    let productUrl = "";
+    const itemLink = input.productUrl ?? current?.productUrl;
+    if (itemLink) {
+      let url;
+      try { url = new URL(itemLink); } catch { throw new ShopError("Enter a valid HTTPS product URL."); }
+      if (url.protocol !== "https:" || url.username || url.password || url.href.length > 500) {
+        throw new ShopError("Enter a valid HTTPS product URL.");
+      }
+      url.search = "";
+      url.hash = "";
+      if (retailer.toLowerCase() === "target" &&
+          (!/^(?:[a-z0-9-]+\.)*target\.com$/i.test(url.hostname) ||
+           url.pathname.match(/^\/p(?:\/[^/]+)?\/-\/A-(\d{8,10})\/?$/i)?.[1] !== sku)) {
+        throw new ShopError("Enter the public Target product page URL for this SKU.");
+      }
+      productUrl = url.href;
+    }
     if (!shopId(sku) || !retailer || !shipping || !validInt(input.priceCents, 0, 99999999) ||
         !state.categories.some(category => category.id === input.categoryId) ||
         state.products.some(product => product.sku === sku && product.id !== id)) {
       throw new ShopError("Enter a unique SKU, category, price, retailer and shipping details.");
     }
-    Object.assign(row, { sku, retailer, shipping, imageUrl, categoryId: input.categoryId, priceCents: input.priceCents });
+    Object.assign(row, { sku, retailer, shipping, imageUrl, ...(productUrl ? { productUrl } : {}), categoryId: input.categoryId, priceCents: input.priceCents });
   }
   if (table === "discounts") {
     const { scope, kind, targetId, startsAt, endsAt } = input;

@@ -62,6 +62,7 @@ function catalogForm(form, table, item = {}) {
       type: "number", min: 0, max: 999999.99, step: ".01" });
     control(form, "Retailer", "retailer", { value: item.retailer, maxlength: 60 });
     control(form, "Shipping", "shipping", { value: item.shipping, maxlength: 200 });
+    control(form, "Public product page URL", "productUrl", { value: item.productUrl, type: "url", required: false });
     control(form, "Product image URL", "imageUrl", { value: item.imageUrl, type: "url", required: false });
   }
   if (table === "discounts") {
@@ -184,7 +185,7 @@ function renderWinStatus() {
 function startWinProduct(win) {
   productDraft = {
     name: (win.item || "").replace(/(?:\.\.\.|…)\s*$/, ""),
-    sku: win.sku, retailer: win.retailer, imageUrl: win.imageUrl
+    sku: win.sku, retailer: win.retailer, imageUrl: win.imageUrl, productUrl: win.productUrl
   };
   if (!state.categories.length) {
     $("category-form").elements.name.focus();
@@ -214,6 +215,7 @@ function renderWins() {
       image.loading = "lazy";
       card.append(image);
     }
+    if (win.productUrl) card.append(link("View Target item", win.productUrl));
     if (!win.item && !win.sku) card.append(node("p", "The scanner could not identify a product name or SKU in this win email."));
     if (win.review || Date.parse(win.expiresAt) <= Date.now()) return card;
     const products = state.products.filter(product => product.retailer.localeCompare(win.retailer, undefined, { sensitivity: "base" }) === 0);

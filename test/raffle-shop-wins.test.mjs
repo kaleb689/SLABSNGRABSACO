@@ -102,6 +102,7 @@ test("Target SKU can be recovered from a product URL inside an email link", () =
   assert.equal(win.sku, "94888888");
   assert.equal(win.item, product.name);
   assert.deepEqual(win.productIds, [product.id]);
+  assert.equal(win.productUrl, "https://www.target.com/p/-/A-94888888");
   assert.ok(!JSON.stringify(win).includes("tracking.example.com"));
 });
 
@@ -144,4 +145,24 @@ test("Target drawing notice displays the product line below the image and keeps 
  ]);
  assert.equal(unova.item, completeName);
  assert.deepEqual(unova.productIds, ["unova"]);
+});
+
+test("drawing notices accept different product names and share only a public product link", () => {
+ const notice = {
+   ...message, sender: "orders@oe1.target.com", subject: "You were selected in the drawing!",
+   text: "You were selected in the drawing!\nProduct Image\nHot Wheels Collector Set\nYou have until Dec 8 at 10am CT to complete your purchase.",
+   html: '<a href="https://www.target.com/drawing/claim?token=private">Shop now</a>' +
+     '<a href="https://www.target.com/p/hot-wheels/-/A-94888888?campaign=private">View product</a>'
+ };
+ const win = identifyRaffleWin(notice, []);
+ assert.equal(win.item, "Hot Wheels Collector Set");
+ assert.equal(win.productUrl, "https://www.target.com/p/-/A-94888888");
+ assert.ok(!JSON.stringify(win).includes("private"));
+ const state = { products: [{ ...product }], allocations: [], wins: [{ id: "listing-link", ...win }] };
+ approveRaffleWin(state, "listing-link", { productId: "box", quantity: 1, authorized: true }, receivedAt);
+ assert.equal(state.products[0].productUrl, win.productUrl);
+ const claimOnly = identifyRaffleWin({ ...notice,
+   html: '<a href="https://www.target.com/drawing/claim?token=private">Shop now</a>' }, []);
+ assert.equal(claimOnly.item, "Hot Wheels Collector Set");
+ assert.equal(claimOnly.productUrl, undefined);
 });

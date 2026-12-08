@@ -34,6 +34,7 @@ export function discordShopCatalog(catalog, view) {
   const embeds = [{ title: "Store", description: descriptions.join("\n\n"), color: 0x5865f2 },
     ...visible.map(product => ({
       title: safe(product.name), color: 0x5865f2,
+      ...(product.productUrl ? { url: product.productUrl } : {}),
       ...(product.imageUrl ? { thumbnail: { url: product.imageUrl } } : {}),
       fields: [
         { name: "Price", value: price(product), inline: true },
