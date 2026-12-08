@@ -120,3 +120,28 @@ test("failed inbox summaries show fixed reasons without raw IMAP diagnostics", a
   ]);
   assert.ok(!JSON.stringify(result).includes("private"));
 });
+
+test("Target drawing notice displays the product line below the image and keeps variants unresolved", () => {
+ const notice = {
+   ...message,
+   subject: "You were selected in the drawing!",
+   sender: "orders@oe1.target.com",
+   text: "You were selected in the drawing 🎉\n[Product Image]\n\n" +
+     "Pokémon Trading Card Game: 30t...\nYou have until Dec 8 at 10am CT to complete your purchase.\nShop now",
+   html: '<img src="https://target.scene7.com/is/image/Target/GUEST_00000000-1111-2222-3333-444444444444?tracking=ignore">'
+ };
+ const day = { id: "day", name: "Pokémon TCG: 30th Celebration Ultra-Premium Collection - Day", sku: "1012850570", retailer: "Target" };
+ const night = { id: "night", name: "Pokémon TCG: 30th Celebration Ultra-Premium Collection - Night", sku: "1012850572", retailer: "Target" };
+ const incomplete = identifyRaffleWin(notice, [day, night]);
+ assert.equal(incomplete.item, "Pokémon Trading Card Game: 30t...");
+ assert.equal(incomplete.sku, "");
+ assert.deepEqual(incomplete.productIds, []);
+ assert.match(incomplete.imageUrl, /GUEST_00000000-1111-2222-3333-444444444444$/);
+ assert.deepEqual(identifyRaffleWin(notice, [day, { ...night, imageUrl: incomplete.imageUrl }]).productIds, ["night"]);
+ const completeName = "Pokémon Trading Card Game: Unova Heavy Hitters Premium Collection";
+ const unova = identifyRaffleWin({ ...notice, text: notice.text.replace("Pokémon Trading Card Game: 30t...", completeName) }, [
+   { id: "unova", name: "Pokémon TCG: Unova Heavy Hitters Premium Collection", sku: "1013645543", retailer: "Target" }
+ ]);
+ assert.equal(unova.item, completeName);
+ assert.deepEqual(unova.productIds, ["unova"]);
+});
