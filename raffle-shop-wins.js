@@ -7,7 +7,12 @@ import { importShopAllocation, ShopError, winPhraseEnvelope } from "./raffle-sho
 import { authenticateRaffleWin } from "./raffle-shop-win-auth.js";
 
 const day = 86400000;
-const mailboxDeadlineMs = 75000;
+// Bound total connection lifetime separately from stalled commands. Healthy
+// progress must not exhaust the previous 75-second whole-inbox deadline.
+const mailboxDeadlineMs = 180000;
+const commandDeadlineMs = 45000;
+const headerBatchSize = 12;
+const bodyBatchSize = 3;
 const maxNoticeBytes = 1000000;
 
 function targetProductSku(value) {
@@ -213,30 +218,43 @@ export function createLinkedWinScanner({ store, getSources }) {
     }
   }
   async function scanSourceOnce(source, products, wins, diagnostics, completed) {
-    let client, deadline;
+    let client, deadline, commandDeadline;
     let timedOut = false;
     let phase = "connect";
+    const stopOnTimeout = () => { timedOut = true; client?.close(); };
+    const arm = nextPhase => {
+      phase = nextPhase;
+      clearTimeout(commandDeadline);
+      commandDeadline = setTimeout(stopOnTimeout, commandDeadlineMs);
+    };
+    const idle = () => clearTimeout(commandDeadline);
     try {
       client = protectImapClient(source.client());
-      deadline = setTimeout(() => { timedOut = true; client.close(); }, mailboxDeadlineMs);
+      deadline = setTimeout(stopOnTimeout, mailboxDeadlineMs);
+      arm("connect");
       await client.connect();
-      phase = "open_inbox";
+      arm("open_inbox");
       const lock = await client.getMailboxLock("INBOX", { readOnly: true });
       try {
         const now = Date.now();
         const cutoff = Math.max(now - 7 * day, Date.parse(source.sinceAt || "") || 0);
-        phase = "search";
+        arm("search");
         const uids = await client.search({
           since: new Date(cutoff - day), or: ["raffle", "drawing", "lottery", "selected", "winner", "you won", "chosen", "congratulations", "selection", "purchase opportunity", "purchase window"]
             .map(subject => ({ subject }))
         }, { uid: true });
         if (!uids?.length) return;
         // Prioritize the newest messages; retain successful reads if an inbox later times out.
-        const newest = [...uids].sort((a,b) => Number(b) - Number(a));
-        for (let offset = 0; offset < newest.length; offset += 25) {
-          phase = "fetch_headers";
-          const messages = await client.fetchAll(newest.slice(offset, offset + 25),
+        const newest = [...uids].filter(uid => !completed.has("uid:" + uid))
+          .sort((a,b) => Number(b) - Number(a));
+        for (let offset = 0; offset < newest.length; offset += headerBatchSize) {
+          arm("fetch_headers");
+          const messages = await client.fetchAll(newest.slice(offset, offset + headerBatchSize),
             { uid: true, envelope: true, internalDate: true, size: true }, { uid: true });
+          idle();
+          for (const row of messages) {
+            if (new Date(row.internalDate).getTime() < cutoff) completed.add("uid:" + row.uid);
+          }
           const recent = messages.filter(row => new Date(row.internalDate).getTime() >= cutoff &&
             !completed.has("uid:" + row.uid));
           for (const row of recent.filter(row => row.size > maxNoticeBytes)) {
@@ -245,42 +263,61 @@ export function createLinkedWinScanner({ store, getSources }) {
           }
           const eligible = recent.filter(row => Number.isFinite(row.size) && row.size <= maxNoticeBytes);
           if (!eligible.length) continue;
-          phase = "fetch_messages";
-          for await (const message of client.fetch(eligible.map(row => row.uid),
-            { uid: true, source: true, envelope: true, internalDate: true }, { uid: true })) {
-            const key = message.uid != null ? "uid:" + message.uid :
-              message.envelope?.messageId ? "message:" + message.envelope.messageId : null;
-            if (!message.source || (key && completed.has(key))) continue;
-            const sender = message.envelope?.from?.[0]?.address;
-            const subject = message.envelope?.subject;
-            const receivedAt = new Date(message.internalDate).getTime();
-            let parsed;
-            try { parsed = await simpleParser(message.source, { skipTextToHtml: true }); }
-            catch { diagnostics.parseErrors++; if (key) completed.add(key); continue; }
-            if (key) completed.add(key);
-            diagnostics.examined++;
-            const win = identifyRaffleWin({ sender, subject, receivedAt, text: parsed.text, html: parsed.html }, products);
-            if (!win) { diagnostics.notSelection++; continue; }
-            if (win.selectionNotice) diagnostics.selectionNotices++;
-            else diagnostics.possibleNotices++;
-            const messageKey = message.envelope?.messageId || hash(sender, subject, parsed.text);
-            const recipients = [...new Set((message.envelope?.to || []).map(item => emailAddress(item.address)).filter(Boolean))];
-            const mailboxEmail = emailAddress(source.mailboxEmail);
-            const recipientEmail = recipients.length === 1 ? recipients[0] : "";
-            const authenticated = win.selectionNotice && await authenticateRaffleWin(message.source,
-              { retailer: win.retailer, sender, recipientEmail, messageId: message.envelope?.messageId, subject, parsed, receivedAt });
-            if (authenticated) {
-              const signedExpiry = nextDayEasternExpiration(parsed.date.getTime());
-              if (signedExpiry < win.expiresAt) win.expiresAt = signedExpiry;
+          for (let start = 0; start < eligible.length; start += bodyBatchSize) {
+            const batch = [];
+            let fetchFailure;
+            arm("fetch_messages");
+            try {
+              // Drain the small IMAP response first; parsing and DNS verification
+              // must not hold the async FETCH iterator open or stall the socket.
+              for await (const message of client.fetch(eligible.slice(start, start + bodyBatchSize).map(row => row.uid),
+                { uid: true, source: true, envelope: true, internalDate: true }, { uid: true })) {
+                batch.push(message);
+                arm("fetch_messages");
+              }
+            } catch (failure) {
+              fetchFailure = failure;
+            } finally {
+              idle();
             }
-            const legacyId = hash(source.accountId || "operator", messageKey);
-            const emailKey = recipientEmail || mailboxEmail;
-            const messageIdentity = emailKey ? hash("raffle-win-email", emailKey, messageKey) : legacyId;
-            wins.push({ ...win, id: messageIdentity, legacyId, messageIdentity, mailboxEmail, recipientEmail, authenticated,
-              accountId: source.accountId || null });
+            // Preserve every complete response even when a later message fails.
+            for (const message of batch) {
+              const key = message.uid != null ? "uid:" + message.uid :
+                message.envelope?.messageId ? "message:" + message.envelope.messageId : null;
+              if (!message.source || (key && completed.has(key))) continue;
+              const sender = message.envelope?.from?.[0]?.address;
+              const subject = message.envelope?.subject;
+              const receivedAt = new Date(message.internalDate).getTime();
+              let parsed;
+              try { parsed = await simpleParser(message.source, { skipTextToHtml: true }); }
+              catch { diagnostics.parseErrors++; if (key) completed.add(key); continue; }
+              if (key) completed.add(key);
+              diagnostics.examined++;
+              const win = identifyRaffleWin({ sender, subject, receivedAt, text: parsed.text, html: parsed.html }, products);
+              if (!win) { diagnostics.notSelection++; continue; }
+              if (win.selectionNotice) diagnostics.selectionNotices++;
+              else diagnostics.possibleNotices++;
+              const messageKey = message.envelope?.messageId || hash(sender, subject, parsed.text);
+              const recipients = [...new Set((message.envelope?.to || []).map(item => emailAddress(item.address)).filter(Boolean))];
+              const mailboxEmail = emailAddress(source.mailboxEmail);
+              const recipientEmail = recipients.length === 1 ? recipients[0] : "";
+              const authenticated = win.selectionNotice && await authenticateRaffleWin(message.source,
+                { retailer: win.retailer, sender, recipientEmail, messageId: message.envelope?.messageId, subject, parsed, receivedAt });
+              if (authenticated) {
+                const signedExpiry = nextDayEasternExpiration(parsed.date.getTime());
+                if (signedExpiry < win.expiresAt) win.expiresAt = signedExpiry;
+              }
+              const legacyId = hash(source.accountId || "operator", messageKey);
+              const emailKey = recipientEmail || mailboxEmail;
+              const messageIdentity = emailKey ? hash("raffle-win-email", emailKey, messageKey) : legacyId;
+              wins.push({ ...win, id: messageIdentity, legacyId, messageIdentity, mailboxEmail, recipientEmail, authenticated,
+                accountId: source.accountId || null });
+            }
+            if (fetchFailure) throw fetchFailure;
           }
         }
       } finally {
+        idle();
         lock.release();
       }
     } catch (failure) {
@@ -293,8 +330,12 @@ export function createLinkedWinScanner({ store, getSources }) {
       throw Object.assign(new Error("Mailbox scan failed"), { scanFailure: reason, scanPhase: phase });
     } finally {
       try {
-        if (client?.usable) await client.logout().catch(() => client.close());
-        else client?.close();
+        idle();
+        if (client?.usable) {
+          const logoutDeadline = setTimeout(() => client.close(), 5000);
+          try { await client.logout().catch(() => client.close()); }
+          finally { clearTimeout(logoutDeadline); }
+        } else client?.close();
       } catch { /* Cleanup must not hide the original failure. */ }
       finally { clearTimeout(deadline); }
     }
