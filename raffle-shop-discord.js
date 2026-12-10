@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { shopCatalog, snowflake, setShopListingQuantity, ShopError } from "./raffle-shop-store.js";
+import { shopCatalog, snowflake, setShopListingQuantity, shopApprovalSnapshot, submitShopApprovals, ShopError } from "./raffle-shop-store.js";
 import { paidWinPhrases } from "./raffle-shop-fulfillment.js";
 
 const money = cents => "$" + (cents / 100).toFixed(2);
@@ -71,9 +71,45 @@ export function discordShopCatalog(catalog, view) {
   return { embeds, components, allowed_mentions: allowedMentions };
 }
 
+// Discord does not support sliders; a product menu and exact quantity modal
+// provide the equivalent precise selection without requiring SKU entry.
+export function discordApprovalDraft(draft) {
+  const pages = Math.max(1, Math.ceil(draft.products.length / 8));
+  draft.page = Math.max(0, Math.min(draft.page, pages - 1));
+  const start = draft.page * 8;
+  const visible = draft.products.slice(start, start + 8);
+  const total = draft.products.reduce((sum, product) => sum + product.quantity, 0);
+  const ready = draft.products.reduce((sum, product) => sum + product.ready, 0);
+  const description = [
+    "**" + total + " of " + ready + " units selected** · Page " + (draft.page + 1) + "/" + pages,
+    "New stock stays private until you submit. Quantities are the total to have available for sale, including stock already posted.",
+    ...visible.map(product => "**" + safe(product.name.slice(0, 110)) + "**\nSKU " + safe(product.sku) +
+      " · " + product.ready + " eligible · " + product.posted + " live · **" + product.quantity + " selected**")
+  ].join("\n\n");
+  const components = [];
+  if (visible.length) {
+    components.push(row({ type: 3, custom_id: "raffleshop:approval-product:" + draft.id,
+      placeholder: "Choose a product to enter a quantity", options: visible.map((product, index) => ({
+        label: product.name.slice(0, 100), value: String(start + index),
+        description: (product.quantity + " selected of " + product.ready + " eligible · " + product.sku).slice(0, 100)
+      })) }));
+    components.push(row(button("Select All Stock", "approval-all:" + draft.id, 1),
+      button("Reset Draft", "approval-reset:" + draft.id),
+      button("Previous", "approval-prev:" + draft.id, 2, draft.page === 0),
+      button("Next", "approval-next:" + draft.id, 2, draft.page + 1 === pages)));
+    components.push(row(button("Submit & Post Stock", "approval-submit:" + draft.id, 3),
+      button("Cancel", "approval-cancel:" + draft.id, 4)));
+  }
+  return { embeds: [{ title: "Review & approve raffle stock", color: 0x5865f2, description }],
+    components, allowed_mentions: allowedMentions };
+}
+
 export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, getCart, updateCart, getOrders }) {
   let discord;
   const views = new Map();
+  const approvals = new Map();
+  let approvalPanelDigest;
+  let approvalPanelInFlight = false;
   const dmInFlight = new Set();
   let removalsInFlight = false;
   let stockAlertInFlight = false;
@@ -249,6 +285,38 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
     await store.change(state => (state[key] = { channelId, messageId: sent.id }));
   }
 
+  function approvalPanel(products) {
+    const held = products.reduce((sum, product) => sum + product.ready - product.posted, 0);
+    const lines = products.slice(0, 12).map(product => "**" + safe(product.name.slice(0, 105)) + "** · " +
+      (product.ready - product.posted) + " awaiting approval · " + product.posted + " live");
+    return {
+      embeds: [{ title: "Raffle Shop controls", color: 0x5865f2,
+        description: "**" + held + " eligible units awaiting approval**\n" +
+          "New stock is held privately. Review quantities, select all or enter individual amounts, then submit to publish.\n\n" +
+          (lines.join("\n") || "No eligible stock right now.") +
+          (products.length > 12 ? "\n+" + (products.length - 12) + " more products in review." : "") }],
+      components: [row(button("Review & approve stock", "approval-open", 1),
+        button("Set shop quantity", "owner-quantity"),
+        { type: 2, style: 5, label: "Open Raffle Shop Admin", url: baseUrl + "/raffle-shop-admin.html" })],
+      allowed_mentions: allowedMentions
+    };
+  }
+
+  async function refreshApprovalPanel() {
+    if (!discord?.controlsChannelId || approvalPanelInFlight) return;
+    approvalPanelInFlight = true;
+    try {
+      const context = discord;
+      const products = shopApprovalSnapshot(await store.read());
+      const digest = createHash("sha256").update(JSON.stringify([context.controlsChannelId, products])).digest("hex");
+      if (digest === approvalPanelDigest) return;
+      await savePanel(context.api, context.controlsChannelId, "controlsPanel", "raffle-controls-panel", approvalPanel(products));
+      approvalPanelDigest = digest;
+    } catch (error) {
+      console.error("Raffle approval panel:", error.message);
+    } finally { approvalPanelInFlight = false; }
+  }
+
   async function provisionControls({ api, guildId, appId, ownerId, adminCategory, channels }) {
     if (!adminCategory?.id || !snowflake(ownerId) || !snowflake(appId) || discord?.guildId !== guildId) {
       throw new Error("The private raffle controls require the Admin Only category and store.");
@@ -276,14 +344,10 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
     }
     const checked = await api("/channels/" + channel.id);
     if (!permissionMatches(checked)) throw new Error("Could not verify private raffle controls permissions.");
-    await savePanel(api, channel.id, "controlsPanel", "raffle-controls-panel", {
-      embeds: [{ title: "Raffle Shop controls", color: 0x5865f2,
-        description: "Set how many units are listed for a SKU. Use 0 to pause sales or ALL to list all eligible units." }],
-      components: [row(button("Set shop quantity", "owner-quantity", 1),
-        { type: 2, style: 5, label: "Open Raffle Shop Admin", url: baseUrl + "/raffle-shop-admin.html" })],
-      allowed_mentions: allowedMentions
-    });
+    const products = shopApprovalSnapshot(await store.read());
+    await savePanel(api, channel.id, "controlsPanel", "raffle-controls-panel", approvalPanel(products));
     discord.controlsChannelId = channel.id;
+    approvalPanelDigest = createHash("sha256").update(JSON.stringify([channel.id, products])).digest("hex");
     return channel.id;
   }
   async function handle(d) {
@@ -317,6 +381,77 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
         } catch (error) { content = "Could not change your alert preference. Please try again."; }
         return await discord.api("/webhooks/" + discord.appId + "/" + d.token + "/messages/@original", "PATCH", { content, allowed_mentions: allowedMentions });
       }
+      if (action?.startsWith("approval-")) {
+        if (userId !== discord.ownerId) return await reply("Only the Discord server owner can approve stock.");
+        if (d.channel_id !== discord.controlsChannelId) return await reply("Use the private raffle controls in Admin Only.");
+        const now = Date.now();
+        for (const [id, draft] of approvals) {
+          if (now - draft.createdAt > 1800000) approvals.delete(id);
+        }
+        if (action === "approval-open") {
+          const products = shopApprovalSnapshot(await store.read());
+          if (!products.length) return await reply("There is no eligible stock to review. New arrivals will appear here after scanning and verification.");
+          // Invalidate previous drafts for this owner so stale controls cannot overwrite a newer review.
+          for (const [id, draft] of approvals) if (draft.userId === userId) approvals.delete(id);
+          const draft = { id: randomUUID(), userId, createdAt: now, page: 0,
+            products: products.map(product => ({ ...product, quantity: product.posted })) };
+          approvals.set(draft.id, draft);
+          return await respond(4, { ...discordApprovalDraft(draft), flags: 64 });
+        }
+        const draft = approvals.get(viewId);
+        if (!draft || draft.userId !== userId || draft.submitting) return await reply("This review is no longer active. Open Review & approve stock again.");
+        if (action === "approval-product") {
+          const index = Number(d.data.values?.[0]);
+          const product = draft.products[index];
+          if (!Number.isInteger(index) || !product) return await reply("Choose a valid product.");
+          return await respond(9, { title: "Set product quantity",
+            custom_id: "raffleshop:approval-quantity:" + draft.id + ":" + index,
+            components: [row({ type: 4, style: 1, custom_id: "value",
+              label: "Quantity (0–" + product.ready + ", or ALL)", max_length: 10,
+              value: String(product.quantity), required: true })] });
+        }
+        if (action === "approval-quantity") {
+          const product = draft.products[Number(productId)];
+          const value = String(d.data.components?.flatMap(component => component.components || [component.component])
+            .find(component => component?.custom_id === "value")?.value || "").trim().toUpperCase();
+          const quantity = value === "ALL" ? product?.ready : /^\d{1,9}$/.test(value) ? Number(value) : -1;
+          if (!product || !Number.isSafeInteger(quantity) || quantity < 0 || quantity > product.ready)
+            return await reply("Enter a whole number from 0 to " + (product?.ready || 0) + " or ALL.");
+          product.quantity = quantity;
+          return await respond(7, discordApprovalDraft(draft));
+        }
+        if (action === "approval-all") draft.products.forEach(product => { product.quantity = product.ready; });
+        else if (action === "approval-reset") draft.products.forEach(product => { product.quantity = product.posted; });
+        else if (action === "approval-prev") draft.page--;
+        else if (action === "approval-next") draft.page++;
+        else if (action === "approval-cancel") {
+          approvals.delete(draft.id);
+          return await respond(7, { content: "Draft canceled. No stock was changed.", embeds: [], components: [], allowed_mentions: allowedMentions });
+        } else if (action === "approval-submit") {
+          draft.submitting = true;
+          try {
+            await respond(6);
+            const result = await store.change(state => submitShopApprovals(state, draft.products));
+            approvals.delete(draft.id);
+            void notifyRemovedStock();
+            void publishStockAlerts();
+            void refreshApprovalPanel();
+            return await discord.api("/webhooks/" + discord.appId + "/" + d.token + "/messages/@original", "PATCH", {
+              content: "Approved and saved: " + result.posted + " of " + result.ready + " eligible units across " +
+                result.products.length + " products. New arrivals still require approval.",
+              embeds: [], components: [], allowed_mentions: allowedMentions
+            });
+          } catch (error) {
+            approvals.delete(draft.id);
+            if (!acknowledged) throw error;
+            return await discord.api("/webhooks/" + discord.appId + "/" + d.token + "/messages/@original", "PATCH", {
+              content: error instanceof ShopError ? error.message : "Unable to confirm stock approval. Reopen the review to check current inventory.",
+              embeds: [], components: [], allowed_mentions: allowedMentions
+            });
+          }
+        } else return await reply("Unknown approval action.");
+        return await respond(7, discordApprovalDraft(draft));
+      }
       if (action === "owner-quantity" || action === "owner-quantity-submit") {
         if (userId !== discord.ownerId) return await reply("Only the Discord server owner can change shop quantities.");
         if (d.channel_id !== discord.controlsChannelId) {
@@ -337,6 +472,8 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
           const result = await store.change(state =>
             setShopListingQuantity(state, state.products.find(product => product.sku === sku)?.id, amount === "ALL" ? null : Number(amount)));
           void notifyRemovedStock();
+          void publishStockAlerts();
+          void refreshApprovalPanel();
           return await reply("SKU " + safe(sku) + " · " + result.posted + " of " + result.ready + " eligible units posted.");
         } catch (error) {
           if (error instanceof ShopError) return await reply(error.message);
@@ -550,5 +687,5 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
       dmInFlight.delete(order.id);
     }
   }
-  return { provision, provisionControls, handle, fulfill, assignVerifiedRole, notifyOwnerPaid, notifyRemovedStock, configureStockAlerts, publishStockAlerts, status };
+  return { provision, provisionControls, handle, fulfill, assignVerifiedRole, notifyOwnerPaid, notifyRemovedStock, configureStockAlerts, publishStockAlerts, refreshApprovalPanel, status };
 }
