@@ -8,7 +8,7 @@ import express from "express";
 import { registerRaffleShop } from "../raffle-shop.js";
 import { nextDayEasternExpiration } from "../raffle-shop-expiration.js";
 import { readAllocationManifest } from "../raffle-shop-imap.js";
-import { createShopStore, importShopAllocation, shopCatalog } from "../raffle-shop-store.js";
+import { createShopStore, importShopAllocation, shopCatalog, shopApprovalSnapshot, submitShopApprovals, setShopListingQuantity } from "../raffle-shop-store.js";
 import { createPhraseCodec, importEmailPhrases } from "../raffle-shop-fulfillment.js";
 
 const linkedAt = "2026-10-01T00:00:00.000Z";
@@ -37,6 +37,10 @@ test("IMAP accepts signed manifests, rejects tampering and deduplicates receipts
   const input = { ...receipt, source: "imap", receivedAt: now - 1000 };
   assert.equal(importShopAllocation(state, input, now).added, 2);
   assert.equal(importShopAllocation(state, input, now), undefined);
+  assert.equal(shopCatalog(state, now).products.length, 0);
+  const review = shopApprovalSnapshot(state, now);
+  assert.equal(review[0].ready, 2);
+  submitShopApprovals(state, review.map(product => ({ ...product, quantity: 2 })), now);
   assert.equal(shopCatalog(state, now).products[0].available, 2);
   assert.equal(shopCatalog(state, Date.parse("2026-12-06T16:00:00Z")).products.length, 0);
 });
@@ -104,6 +108,8 @@ async function setup(t, { sendAdminPush } = {}) {
     categoryId: category.id, priceCents: 500, retailer: "Target",
     shipping: "Pre-order: ships once received", imageUrl: "https://example.test/product.png" })).data;
   assert.equal((await admin("/inventory", "POST", { sku: product.sku, quantity: 1 })).status, 200);
+  assert.equal((await http("raffle-shop/catalog")).data.products.length, 0);
+  assert.equal((await admin("/inventory/" + product.id + "/listing-quantity", "PUT", { quantity: 1 })).status, 200);
   return { store: createShopStore(dataDir), service, http, admin, customer, category, product, sessions, options,
     createCalls: () => createCalls, setCreateFailure: value => { failCreate = value; } };
 }
@@ -254,6 +260,7 @@ test("checkout keeps Heavy Hitters and UPC purchases tied to their own win email
     return true;
   });
   assert.equal((await admin()).data.allocations.find(unit => unit.sourceId === "legacy-bad-match").status, "review");
+  assert.equal((await admin("/inventory/" + heavy.id + "/listing-quantity", "PUT", { quantity: 1 })).status, 200);
   await customer("buyer", "/cart", "PUT", { productId: heavy.id, quantity: 1 });
   const purchase = await customer("buyer", "/checkout", "POST", { requestId: "purchase-heavy", totalCents: 500 });
   assert.equal(purchase.status, 200);
@@ -291,6 +298,7 @@ test("posted quantities cap purchases and notify only the owner of each removed 
     });
     importEmailPhrases(state, state.wins.map(win => win.recipientEmail + ":sample phrase").join("\n"),
       createPhraseCodec("test-only-raffle-key"));
+    setShopListingQuantity(state, product.id, null);
     return true;
   });
   const messages = [];
@@ -409,4 +417,27 @@ test("confirmed purchases alert Admin push and the server owner once without sha
   assert.match(notifications[0].content, /\$5\.00.*Elite Trainer Box/);
   assert.doesNotMatch(JSON.stringify([pushes, notifications]), /buyer@example\.test/);
   assert.equal((await admin()).data.orders[0].status, "paid");
+});
+
+test("approval snapshots hold later stock, reject stale drafts, and support exact amounts", () => {
+  const now = Date.parse("2026-12-06T05:00:00Z");
+  const state = { products: [{ id: "a", name: "A", sku: "SKU-A", active: true, categoryId: "cards", priceCents: 500 },
+    { id: "b", name: "B", sku: "SKU-B", active: true, categoryId: "cards", priceCents: 500 }],
+    categories: [{ id: "cards", active: true }], discounts: [], allocations: [], orders: [] };
+  const add = (sourceId, sku, quantity) => importShopAllocation(state, { source: "manual", sourceId, sku,
+    quantity, receivedAt: now }, now);
+  add("first", "SKU-A", 5);
+  add("second", "SKU-B", 2);
+  assert.equal(shopCatalog(state, now).products.length, 0);
+  const review = shopApprovalSnapshot(state, now);
+  const choices = review.map(product => ({ ...product, quantity: product.id === "a" ? 3 : 2 }));
+  assert.equal(submitShopApprovals(state, choices, now).posted, 5);
+  add("later", "SKU-A", 4);
+  assert.deepEqual(shopCatalog(state, now).products.map(p => p.available), [3, 2]);
+  assert.throws(() => submitShopApprovals(state, choices, now), /Inventory changed/);
+  const latest = shopApprovalSnapshot(state, now);
+  assert.equal(submitShopApprovals(state, latest.map(product => ({ ...product, quantity: product.ready })), now).posted, 11);
+  add("later-again", "SKU-A", 1);
+  assert.deepEqual(shopCatalog(state, now).products.map(p => p.available), [9, 2]);
+  assert.equal(shopCatalog(state, Date.parse("2026-12-07T16:00:00Z")).products.length, 0);
 });
