@@ -26,10 +26,11 @@ export function createShopStore(dataDir) {
       if (state.version !== 1 || tables.some(table => !Array.isArray(state[table]))) {
         throw new Error("Invalid raffle shop data");
       }
+      initializeApprovalState(state);
       return state;
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
-      return { version: 1, ...Object.fromEntries(tables.map(table => [table, []])) };
+      return { version: 1, approvalPolicyVersion: 1, ...Object.fromEntries(tables.map(table => [table, []])) };
     }
   }
   function change(edit) {
@@ -110,6 +111,26 @@ function listingInventory(state, now) {
   }));
 }
 
+// Freeze pre-upgrade public listings. Previously held or ineligible units
+// cannot become public just because their email review is completed later.
+// Preserve reservations that can return to their existing listing on cancellation.
+function initializeApprovalState(state, now = Date.now()) {
+  if (state.approvalPolicyVersion === 1) return;
+  const inventory = listingInventory(state, now);
+  const categories = new Set(state.categories.filter(category => category.active).map(category => category.id));
+  for (const product of state.products) {
+    if (Array.isArray(product.listingLimit?.approvedIds)) continue;
+    const oldLimit = product.listingLimit;
+    const publicProduct = product.active && categories.has(product.categoryId);
+    const posted = publicProduct ? inventory.get(product.id).posted : [];
+    const reserved = publicProduct ? state.allocations.filter(unit => unit.productId === product.id &&
+      unit.status === "reserved" && (!oldLimit || unit.listingLimitId === oldLimit.id)) : [];
+    const ids = [...posted, ...reserved].map(unit => unit.id);
+    product.listingLimit = { id: oldLimit?.id || randomUUID(), quantity: ids.length, approvedIds: ids };
+  }
+  state.approvalPolicyVersion = 1;
+}
+
 export function shopListingQuantities(state, now = Date.now()) {
   return Object.fromEntries([...listingInventory(state, now)].map(([id, { units, posted, remaining }]) =>
     [id, { ready: units.length, posted: posted.length, remaining }]));
@@ -156,7 +177,8 @@ export function submitShopApprovals(state, choices, now = Date.now()) {
     seen.add(choice.id);
   }
   const results = choices.map(choice => ({
-    id: choice.id, ...setShopListingQuantity(state, choice.id, choice.quantity, now)
+    id: choice.id, ...setShopListingQuantity(state, choice.id,
+      choice.quantity === current.get(choice.id).ready ? null : choice.quantity, now)
   }));
   return { products: results, posted: results.reduce((sum, item) => sum + item.posted, 0),
     ready: results.reduce((sum, item) => sum + item.ready, 0) };
@@ -169,6 +191,9 @@ export function setShopListingQuantity(state, productId, quantity, now = Date.no
     throw new ShopError("Set a whole-number quantity from 0 to 10,000, or choose all eligible units.");
   }
   const { units, posted: before } = listingInventory(state, now).get(productId);
+  if (quantity !== null && quantity > units.length) {
+    throw new ShopError("Only " + units.length + " units are currently eligible.", 409);
+  }
   const alreadyPosted = new Set(before.map(unit => unit.id));
   const chosen = [...before, ...units.filter(unit => !alreadyPosted.has(unit.id))]
     .slice(0, quantity === null ? units.length : quantity);
