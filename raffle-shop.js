@@ -359,6 +359,8 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
   app.put(admin + "/inventory/:productId/listing-quantity", requireAdmin, route(async req => {
     const result = await store.change(state => setShopListingQuantity(state, req.params.productId, req.body?.quantity));
     void discord.notifyRemovedStock();
+    void discord.publishStockAlerts();
+    void discord.refreshApprovalPanel();
     return result;
   }));
   app.post(admin + "/inventory", requireAdmin, route(req => store.change(state =>
@@ -426,8 +428,12 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
     const runSweep = () => void sweep().catch(error => console.error("Raffle Shop sweep failed:", error.name));
     const runSync = () => void mailbox.sync().catch(error => console.error("Raffle Shop IMAP:", error.message));
     setInterval(runSweep, 60000).unref();
-    setInterval(() => { void discord.notifyRemovedStock(); void discord.publishStockAlerts(); }, 60000).unref();
-    const runWinScan = () => void winScanner.sync().then(result => console.log("Raffle linked scan summary:", JSON.stringify({ mailboxes:result.mailboxes, scanned:result.scanned, wins:result.wins, updated:result.updated, diagnostics:result.diagnostics, failures:result.failures }))).catch(error => console.error("Raffle Shop linked scan failed:", error.name));
+    setInterval(() => { void discord.notifyRemovedStock(); void discord.publishStockAlerts();
+      void discord.refreshApprovalPanel(); }, 60000).unref();
+    const runWinScan = () => void winScanner.sync().then(result => {
+      console.log("Raffle linked scan summary:", JSON.stringify({ mailboxes:result.mailboxes, scanned:result.scanned, wins:result.wins, updated:result.updated, autoStocked:result.autoStocked, diagnostics:result.diagnostics, failures:result.failures }));
+      void discord.refreshApprovalPanel();
+    }).catch(error => console.error("Raffle Shop linked scan failed:", error.name));
     setTimeout(runWinScan, 30000).unref();
     setInterval(runWinScan, 300000).unref();
     if (mailbox.status().configured) {
