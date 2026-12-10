@@ -143,6 +143,31 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
     void publishStockAlerts();
   }
 
+  // Only remove our own stock alerts; leave all other channel messages alone.
+  async function cleanStockAlerts(context, keepId) {
+    const route = "/channels/" + context.stockChannelId + "/messages";
+    let before;
+    let removed = 0;
+    do {
+      const page = await context.api(route + "?limit=100" + (before ? "&before=" + before : ""));
+      if (!Array.isArray(page)) throw new Error("Could not read raffle stock message history.");
+      for (const message of page) {
+        if (message.id === keepId || message.author?.id !== context.appId || !snowflake(message.id) ||
+            !message.embeds?.some(embed => /^📦 Raffle stock update · \d+ available$/.test(embed.title || "") &&
+              embed.footer?.text === "Availability at time of posting · check Raffle Shop for current stock") ||
+            !message.components?.some(group => group.components?.some(component => component.custom_id === "raffleshop:stock-toggle"))) continue;
+        try {
+          await context.api(route + "/" + message.id, "DELETE");
+          removed++;
+        } catch (error) {
+          if (!/HTTP 404/.test(error.message)) throw error;
+        }
+      }
+      before = page.length === 100 ? page[page.length - 1].id : undefined;
+    } while (before);
+    console.log("Raffle stock cleanup: removed " + removed + " previous alerts");
+  }
+
   async function publishStockAlerts() {
     if (!discord?.stockChannelId || !discord.stockRoleId || stockAlertInFlight) return;
     stockAlertInFlight = true;
@@ -155,36 +180,53 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
         })).sort((a,b) => a.id.localeCompare(b.id));
         const digest = createHash("sha256").update(JSON.stringify(products)).digest("hex");
         const prior = state.stockAlert;
-        if (prior?.pending && prior.channelId === context.stockChannelId) return prior.pending;
-        if (prior?.digest === digest && prior.channelId === context.stockChannelId) return;
-        const event = { digest, products, id: randomUUID(), initial: prior?.channelId !== context.stockChannelId };
-        state.stockAlert = { channelId: context.stockChannelId, digest: prior?.digest, pending: event };
+        const sameChannel = prior?.channelId === context.stockChannelId;
+        // Reuse the nonce only if the pending snapshot is still current.
+        if (sameChannel && prior.pending?.digest === digest) return prior.pending;
+        if (sameChannel && prior.digest === digest && prior.messageId && !prior.pending) return;
+        const event = { digest, products, id: randomUUID(),
+          initial: !sameChannel || prior.digest === digest };
+        state.stockAlert = { ...(sameChannel ? prior : {}), channelId: context.stockChannelId, pending: event };
         return event;
       });
-      if (!pending) return;
-      const total = pending.products.reduce((sum, item) => sum + item.available, 0);
-      const details = pending.products.slice(0, 15).map(product =>
-        "**" + product.available + "×** " + safe(product.name.slice(0, 130)) + " — **" + money(product.unitCents) +
-        "**\nExpires " + timestamp(product.expiresAt)).join("\n\n");
-      const ping = !pending.initial;
-      await context.api("/channels/" + context.stockChannelId + "/messages", "POST", {
-        content: ping ? "<@&" + context.stockRoleId + ">" : "",
-        embeds: [{ title: "📦 Raffle stock update · " + total + " available", color: 0xf4a940,
-          description: (details || "No items are currently in stock.") +
-            (pending.products.length > 15 ? "\n\n+" + (pending.products.length - 15) + " more products in the shop." : ""),
-          footer: { text: "Availability at time of posting · check Raffle Shop for current stock" },
-          timestamp: new Date().toISOString() }],
-        components: [row({ type: 2, style: 5, label: "Shop now", emoji: { name: "🛍️" },
-          url: "https://discord.com/channels/" + context.guildId + "/" + context.channelId },
-          button("🔔 Stock alerts on / off", "stock-toggle"))],
-        allowed_mentions: { parse: [], roles: ping ? [context.stockRoleId] : [] },
-        nonce: pending.id.replaceAll("-", "").slice(0, 24), enforce_nonce: true
-      });
-      await store.change(state => {
-        if (state.stockAlert?.pending?.id !== pending.id) return;
-        state.stockAlert = { channelId: context.stockChannelId, digest: pending.digest };
-        return true;
-      });
+      if (pending) {
+        const total = pending.products.reduce((sum, item) => sum + item.available, 0);
+        const details = pending.products.slice(0, 15).map(product =>
+          "**" + product.available + "×** " + safe(product.name.slice(0, 130)) + " — **" + money(product.unitCents) +
+          "**\nExpires " + timestamp(product.expiresAt)).join("\n\n");
+        const ping = !pending.initial;
+        const sent = await context.api("/channels/" + context.stockChannelId + "/messages", "POST", {
+          content: ping ? "<@&" + context.stockRoleId + ">" : "",
+          embeds: [{ title: "📦 Raffle stock update · " + total + " available", color: 0xf4a940,
+            description: (details || "No items are currently in stock.") +
+              (pending.products.length > 15 ? "\n\n+" + (pending.products.length - 15) + " more products in the shop." : ""),
+            footer: { text: "Availability at time of posting · check Raffle Shop for current stock" },
+            timestamp: new Date().toISOString() }],
+          components: [row({ type: 2, style: 5, label: "Shop now", emoji: { name: "🛍️" },
+            url: "https://discord.com/channels/" + context.guildId + "/" + context.channelId },
+            button("🔔 Stock alerts on / off", "stock-toggle"))],
+          allowed_mentions: { parse: [], roles: ping ? [context.stockRoleId] : [] },
+          nonce: pending.id.replaceAll("-", "").slice(0, 24), enforce_nonce: true
+        });
+        if (!snowflake(sent?.id)) throw new Error("Stock alert post returned no message ID.");
+        await store.change(state => {
+          if (state.stockAlert?.pending?.id !== pending.id) return;
+          state.stockAlert = { channelId: context.stockChannelId, digest: pending.digest,
+            messageId: sent.id, cleanupPending: true };
+          return true;
+        });
+        console.log("Raffle stock posted: " + total + " available across " + pending.products.length + " products");
+      }
+      // Post first, then remove old messages. Retry cleanup independently of stock changes.
+      const latest = (await store.read()).stockAlert;
+      if (latest?.channelId === context.stockChannelId && latest.cleanupPending && snowflake(latest.messageId)) {
+        await cleanStockAlerts(context, latest.messageId);
+        await store.change(state => {
+          if (state.stockAlert?.messageId !== latest.messageId) return;
+          delete state.stockAlert.cleanupPending;
+          return true;
+        });
+      }
     } catch (error) {
       console.error("Raffle stock update:", error.message);
     } finally {
