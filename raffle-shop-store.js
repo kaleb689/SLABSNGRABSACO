@@ -95,8 +95,18 @@ function listingInventory(state, now) {
   return new Map(state.products.map(product => {
     const units = eligible.get(product.id) || [];
     const limit = product.listingLimit;
+    // A submitted approval is a snapshot of actual allocation IDs, not a
+    // floating quantity cap that can silently publish subsequent arrivals.
+    if (Array.isArray(limit?.approvedIds)) {
+      const approved = new Set(limit.approvedIds);
+      const posted = units.filter(unit => approved.has(unit.id));
+      return [product.id, { units, posted, remaining: posted.length }];
+    }
+    // Preserve existing listings at rollout. Every newly imported unit is held
+    // until an owner explicitly approves it, even for previously unlimited SKUs.
+    const legacy = units.filter(unit => !unit.approvalRequired);
     const remaining = limit ? Math.max(0, limit.quantity - (used.get(limit.id) || 0)) : null;
-    return [product.id, { units, posted: remaining === null ? units : units.slice(0, remaining), remaining }];
+    return [product.id, { units, posted: remaining === null ? legacy : legacy.slice(0, remaining), remaining }];
   }));
 }
 
@@ -116,15 +126,53 @@ function queueRemovedStock(state, product, units) {
   state.removalNotices.push({ id: randomUUID(), name: product.name, sku: product.sku, removed, sent: 0 });
 }
 
+// Private admin snapshot. Only eligible, active inventory is offered for approval.
+export function shopApprovalSnapshot(state, now = Date.now()) {
+  const inventory = listingInventory(state, now);
+  const categories = new Set(state.categories.filter(category => category.active).map(category => category.id));
+  return state.products.filter(product => product.active && categories.has(product.categoryId) &&
+    inventory.get(product.id).units.length > 0).map(product => {
+      const { units, posted } = inventory.get(product.id);
+      return { id: product.id, sku: product.sku, name: product.name,
+        ready: units.length, posted: posted.length,
+        revision: createHash("sha256").update(JSON.stringify([
+          units.map(unit => unit.id), posted.map(unit => unit.id)
+        ])).digest("hex") };
+    }).sort((a,b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+}
+
+// Validate every choice against the same fresh snapshot before making any change.
+// A changed inventory requires the owner to review it again, never auto-approve.
+export function submitShopApprovals(state, choices, now = Date.now()) {
+  if (!Array.isArray(choices) || !choices.length) throw new ShopError("No eligible stock to approve.");
+  const current = new Map(shopApprovalSnapshot(state, now).map(product => [product.id, product]));
+  const seen = new Set();
+  for (const choice of choices) {
+    const product = current.get(choice.id);
+    if (!product || seen.has(choice.id) || product.revision !== choice.revision ||
+        !validInt(choice.quantity, 0, product.ready)) {
+      throw new ShopError("Inventory changed. Open Review & approve stock again before submitting.", 409);
+    }
+    seen.add(choice.id);
+  }
+  const results = choices.map(choice => ({
+    id: choice.id, ...setShopListingQuantity(state, choice.id, choice.quantity, now)
+  }));
+  return { products: results, posted: results.reduce((sum, item) => sum + item.posted, 0),
+    ready: results.reduce((sum, item) => sum + item.ready, 0) };
+}
+
 export function setShopListingQuantity(state, productId, quantity, now = Date.now()) {
   const product = state.products.find(row => row.id === productId);
   if (!product) throw new ShopError("Product not found.", 404);
   if (quantity !== null && !validInt(quantity, 0, 10000)) {
     throw new ShopError("Set a whole-number quantity from 0 to 10,000, or choose all eligible units.");
   }
-  const before = listingInventory(state, now).get(productId).posted;
-  if (quantity === null) delete product.listingLimit;
-  else product.listingLimit = { quantity, id: randomUUID() };
+  const { units, posted: before } = listingInventory(state, now).get(productId);
+  const alreadyPosted = new Set(before.map(unit => unit.id));
+  const chosen = [...before, ...units.filter(unit => !alreadyPosted.has(unit.id))]
+    .slice(0, quantity === null ? units.length : quantity);
+  product.listingLimit = { quantity: chosen.length, id: randomUUID(), approvedIds: chosen.map(unit => unit.id) };
   const inventory = listingInventory(state, now).get(productId);
   const visible = new Set(inventory.posted.map(unit => unit.id));
   const removed = before.filter(unit => !visible.has(unit.id));
@@ -237,6 +285,7 @@ export function importShopAllocation(state, { sourceId, sku, quantity, receivedA
   const expiresAt = nextDayEasternExpiration(receivedAt);
   const rows = Array.from({ length: quantity }, () => ({
     id: randomUUID(), productId: product.id, source, sourceId, receivedAt, expiresAt,
+    approvalRequired: true,
     status: Date.parse(expiresAt) > now ? "available" : "expired"
   }));
   state.allocations.push(...rows);
