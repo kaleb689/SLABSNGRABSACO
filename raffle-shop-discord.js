@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { shopCatalog, snowflake, setShopListingQuantity, ShopError } from "./raffle-shop-store.js";
+import { christmasActive } from "./christmas-branding.js";
 import { paidWinPhrases } from "./raffle-shop-fulfillment.js";
 
 const money = cents => "$" + (cents / 100).toFixed(2);
@@ -13,7 +14,7 @@ const allowedMentions = { parse: [] };
 const price = product => money(product.unitCents) + " each" +
   (product.unitCents < product.regularUnitCents ? " ~~" + money(product.regularUnitCents) + "~~" : "");
 
-export function discordShopCatalog(catalog, view) {
+export function discordShopCatalog(catalog, view, festive = christmasActive()) {
   const matches = catalog.products.filter(product =>
     (!view.categoryId || product.categoryId === view.categoryId) &&
     (!view.search || (product.name + " " + product.sku).toLowerCase().includes(view.search.toLowerCase())));
@@ -32,9 +33,9 @@ export function discordShopCatalog(catalog, view) {
       " · " + price(product) + " · expires " + timestamp(product.expiresAt))
   ];
   if (!visible.length) descriptions.push("No products available.");
-  const embeds = [{ title: "Store", description: descriptions.join("\n\n"), color: 0x5865f2 },
+  const embeds = [{ title: festive ? "🎄 Christmas Raffle Shop" : "Store", description: descriptions.join("\n\n"), color: festive ? 0x18794e : 0x5865f2 },
     ...visible.map(product => ({
-      title: safe(product.name), color: 0x5865f2,
+      title: safe(product.name), color: festive ? 0xb42336 : 0x5865f2,
       ...(product.productUrl ? { url: product.productUrl } : {}),
       ...(product.imageUrl ? { thumbnail: { url: product.imageUrl } } : {}),
       fields: [
@@ -96,7 +97,8 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
     return view;
   }
   async function provision(context) {
-    const name = "🎯│raffle-shop";
+    const festive = christmasActive();
+    const name = (festive ? "🎁│" : "🎯│") + "raffle-shop";
     const configuredId = process.env.RAFFLE_SHOP_DISCORD_CHANNEL_ID;
     let channel = context.channels.find(ch => ch.type === 0 && (configuredId ? ch.id === configuredId : String(ch.name || "").split(/[|│┃┊｜]/).pop().toLowerCase().replace(/[^a-z0-9]/g, "") === "raffleshop"));
     if (configuredId && !channel) throw Error("Configured raffle shop channel was not found in the guild.");
@@ -108,9 +110,10 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
       ]
     });
     const payload = {
-      embeds: [{ title: "Raffle Shop", color: 0x5865f2,
+      embeds: [{ title: festive ? "🎁 Christmas Raffle Shop" : "Raffle Shop", color: festive ? 0x18794e : 0x5865f2,
+        ...(festive ? { thumbnail: { url: baseUrl + "/slabsngrabs-aco-christmas-2026.png" } } : {}),
         description: "Browse products, check prices and availability, and manage your cart. Link Discord to your SLABSNGRABSACO account to buy and view your orders." }],
-      components: [row(button("Browse store", "open", 1),
+      components: [row(button(festive ? "🎁 Browse store" : "Browse store", "open", festive ? 3 : 1),
         { type: 2, style: 5, label: "Open shop website", url: shopUrl })],
       allowed_mentions: allowedMentions
     };
@@ -153,7 +156,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
       if (!Array.isArray(page)) throw new Error("Could not read raffle stock message history.");
       for (const message of page) {
         if (message.id === keepId || message.author?.id !== context.appId || !snowflake(message.id) ||
-            !message.embeds?.some(embed => /^📦 Raffle stock update · \d+ available$/.test(embed.title || "") &&
+            !message.embeds?.some(embed => /^(?:📦 Raffle|🔔 Christmas raffle) stock update · \d+ available$/.test(embed.title || "") &&
               embed.footer?.text === "Availability at time of posting · check Raffle Shop for current stock") ||
             !message.components?.some(group => group.components?.some(component => component.custom_id === "raffleshop:stock-toggle"))) continue;
         try {
@@ -173,6 +176,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
     stockAlertInFlight = true;
     try {
       const context = discord;
+      const festive = christmasActive();
       const pending = await store.change(state => {
         const products = shopCatalog(state).products.map(product => ({
           id: product.id, name: product.name, available: product.available, stockTotal: product.stockTotal,
@@ -182,9 +186,9 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
         const prior = state.stockAlert;
         const sameChannel = prior?.channelId === context.stockChannelId;
         // Reuse the nonce only if the pending snapshot is still current.
-        if (sameChannel && prior.pending?.digest === digest) return prior.pending;
-        if (sameChannel && prior.digest === digest && prior.messageId && !prior.pending) return;
-        const event = { digest, products, id: randomUUID(),
+        if (sameChannel && prior.pending?.digest === digest && Boolean(prior.pending.festive) === festive) return prior.pending;
+        if (sameChannel && prior.digest === digest && Boolean(prior.festive) === festive && prior.messageId && !prior.pending) return;
+        const event = { digest, products, festive, id: randomUUID(),
           initial: !sameChannel || prior.digest === digest };
         state.stockAlert = { ...(sameChannel ? prior : {}), channelId: context.stockChannelId, pending: event };
         return event;
@@ -197,7 +201,8 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
         const ping = !pending.initial;
         const sent = await context.api("/channels/" + context.stockChannelId + "/messages", "POST", {
           content: ping ? "<@&" + context.stockRoleId + ">" : "",
-          embeds: [{ title: "📦 Raffle stock update · " + total + " available", color: 0xf4a940,
+          embeds: [{ title: (pending.festive ? "🔔 Christmas raffle" : "📦 Raffle") + " stock update · " + total + " available",
+            color: pending.festive ? 0xb42336 : 0xf4a940,
             description: (details || "No items are currently in stock.") +
               (pending.products.length > 15 ? "\n\n+" + (pending.products.length - 15) + " more products in the shop." : ""),
             footer: { text: "Availability at time of posting · check Raffle Shop for current stock" },
@@ -211,7 +216,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
         if (!snowflake(sent?.id)) throw new Error("Stock alert post returned no message ID.");
         await store.change(state => {
           if (state.stockAlert?.pending?.id !== pending.id) return;
-          state.stockAlert = { channelId: context.stockChannelId, digest: pending.digest,
+          state.stockAlert = { channelId: context.stockChannelId, digest: pending.digest, festive: Boolean(pending.festive),
             messageId: sent.id, cleanupPending: true };
           return true;
         });
@@ -253,7 +258,8 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
     if (!adminCategory?.id || !snowflake(ownerId) || !snowflake(appId) || discord?.guildId !== guildId) {
       throw new Error("The private raffle controls require the Admin Only category and store.");
     }
-    const name = "raffle-controls";
+    const festive = christmasActive();
+    const name = festive ? "🎄│raffle-controls" : "raffle-controls";
     const overwrites = [
       { id: guildId, type: 0, deny: "1024" },
       { id: appId, type: 1, allow: "68624" },
@@ -265,19 +271,22 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
         entry.id === expected.id && Number(entry.type) === expected.type &&
         String(entry.allow || "0") === (expected.allow || "0") &&
         String(entry.deny || "0") === (expected.deny || "0")));
-    let channel = channels.find(item => item.type === 0 && item.name === name && item.parent_id === adminCategory.id);
+    let channel = channels.find(item => item.type === 0 && String(item.name || "").split("│").pop() === "raffle-controls" && item.parent_id === adminCategory.id);
     if (!channel) {
       channel = await api("/guilds/" + guildId + "/channels", "POST", {
         name, type: 0, parent_id: adminCategory.id, permission_overwrites: overwrites,
         topic: "Private controls for the Raffle Shop."
       });
-    } else if (!permissionMatches(channel)) {
-      await api("/channels/" + channel.id, "PATCH", { permission_overwrites: overwrites });
+    } else if (!permissionMatches(channel) || channel.name !== name) {
+      await api("/channels/" + channel.id, "PATCH", {
+        ...(channel.name !== name ? { name } : {}),
+        ...(!permissionMatches(channel) ? { permission_overwrites: overwrites } : {})
+      });
     }
     const checked = await api("/channels/" + channel.id);
     if (!permissionMatches(checked)) throw new Error("Could not verify private raffle controls permissions.");
     await savePanel(api, channel.id, "controlsPanel", "raffle-controls-panel", {
-      embeds: [{ title: "Raffle Shop controls", color: 0x5865f2,
+      embeds: [{ title: festive ? "🎄 Raffle Shop controls" : "Raffle Shop controls", color: festive ? 0x18794e : 0x5865f2,
         description: "Set how many units are listed for a SKU. Use 0 to pause sales or ALL to list all eligible units." }],
       components: [row(button("Set shop quantity", "owner-quantity", 1),
         { type: 2, style: 5, label: "Open Raffle Shop Admin", url: baseUrl + "/raffle-shop-admin.html" })],

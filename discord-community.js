@@ -1432,12 +1432,30 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
     return true;
   }
   let christmasBrandingBusy=false;
+  let raffleChristmas = christmasActive();
   async function refreshChristmasBranding(){
     if(!guildId||christmasBrandingBusy)return;
     christmasBrandingBusy=true;
     try{await syncDiscordChristmasBranding({api,guildId,dataDir});}
     catch(error){console.error("Christmas Discord branding:",error?.message||"unavailable");}
     finally{christmasBrandingBusy=false;}
+    const festive = christmasActive();
+    const raffle = raffleShop?.status();
+    if (!raffle?.ready || raffleChristmas === festive) return;
+    christmasBrandingBusy = true;
+    try {
+      const channels = await api(`/guilds/${guildId}/channels`);
+      await raffleShop.provision({ api, guildId, appId, ownerId, channels });
+      await setupRaffleSection(raffle.channelId);
+      const controls = channels.find(channel => channel.id === raffle.controlsChannelId);
+      const adminCategory = controls && channels.find(channel => channel.id === controls.parent_id);
+      if (adminCategory) await raffleShop.provisionControls({ api, guildId, appId, ownerId, adminCategory, channels });
+      raffleChristmas = festive;
+    } catch (error) {
+      console.error("Christmas Discord raffle branding:", error.message);
+    } finally {
+      christmasBrandingBusy = false;
+    }
   }
   async function provision() {
     const channelId = await getChannelId();
@@ -2642,6 +2660,8 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
           const old = await api(`/channels/${channelId}/messages/${previous.messageId}`);
           if (old.content !== content ||
             (old.embeds?.[0]?.description || "") !== (extras.embeds?.[0]?.description || "") ||
+            (key === "raffle-help" && (old.embeds?.[0]?.title !== extras.embeds?.[0]?.title ||
+              old.embeds?.[0]?.color !== extras.embeds?.[0]?.color)) ||
             managedPanelButtonsChanged(key,old,extras)) {
             await api(`/channels/${channelId}/messages/${previous.messageId}`, "PATCH", payload);
           }
@@ -2751,20 +2771,24 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
     const all = await api(`/guilds/${guildId}/channels`);
     const shop = all.find(item => item.type === 0 && item.id === shopChannelId);
     if (!shop) throw new Error("The active Raffle Shop channel was not found.");
-    const categoryName = "🎯│Target Raffle Club";
-    const shopName = "🎯│raffle-shop";
+    const festive = christmasActive();
+    const categoryName = (festive ? "🎄│" : "🎯│") + "Target Raffle Club";
+    const shopName = (festive ? "🎁│" : "🎯│") + "raffle-shop";
     let category = all.find(item => item.type === 4 && normalizeName(item.name) === "targetraffleclub");
     if (!category) category = await api(`/guilds/${guildId}/channels`, "POST", { name: categoryName, type: 4 });
     else if (category.name !== categoryName) category = await api(`/channels/${category.id}`, "PATCH", { name: categoryName });
     if (shop.parent_id !== category.id || shop.name !== shopName) {
       await api(`/channels/${shop.id}`, "PATCH", {
-        name: shopName, parent_id: category.id,
-        ...(Array.isArray(shop.permission_overwrites) ? { permission_overwrites: shop.permission_overwrites } : {})
+        name: shopName,
+        ...(shop.parent_id !== category.id ? {
+          parent_id: category.id,
+          ...(Array.isArray(shop.permission_overwrites) ? { permission_overwrites: shop.permission_overwrites } : {})
+        } : {})
       });
     }
     const permissions = readOnlyOverwrites();
-    async function ensureRaffleChannel(label, topic) {
-      const name = "🎯│" + label;
+    async function ensureRaffleChannel(label, topic, ornament) {
+      const name = (festive ? ornament : "🎯") + "│" + label;
       const key = normalizeName(label);
       let channel = all.find(item => item.type === 0 && normalizeName(item.name) === key && item.parent_id === category.id)
         || all.find(item => item.type === 0 && normalizeName(item.name) === key);
@@ -2779,16 +2803,17 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
       }
       return channel;
     }
-    const help = await ensureRaffleChannel("raffle-help", "Raffle Shop order troubleshooting and private order support tickets.");
+    const help = await ensureRaffleChannel("raffle-help", "Raffle Shop order troubleshooting and private order support tickets.", "❄️");
     raffleHelpChannelId = help.id;
     await ensurePanel(help.id, "raffle-help", "", {
-      embeds: [{ title: "🎯 Order tips & troubleshooting", color: 0xf4a940,
+      embeds: [{ title: festive ? "❄️ Order tips & troubleshooting" : "🎯 Order tips & troubleshooting",
+        color: festive ? 0x18794e : 0xf4a940,
         description: "Having trouble with an order? Here are some common issues and things to check.\n\n**1 · Browser & device**\nIf checkout fails, try an updated browser or the official app, refresh the page, and check your connection. Wait before retrying if a payment is pending.\n\n**2 · Shipping address**\nConfirm your actual shipping address, apartment or unit number, and ZIP code are correct. Follow the retailer’s address format.\n\n**3 · Payment methods**\nCheck your billing ZIP code and payment information. If your payment is declined, check with your card issuer or use another supported payment method. Avoid paying twice for the same order.\n\n**4 · Check your order status**\nOpen My orders in Raffle Shop or your private confirmation. Preparing to Ship means the retailer is processing the order. Shipped means tracking may be available. Canceled means the retailer canceled the order. A pending entry is not a confirmed order.\n\n**5 · Quantity limits**\nFollow the retailer’s current item, household, and purchase limits. Check the listing before ordering; exceeding limits can cause cancellations.\n\n**6 · Still having an issue?**\nClick **Create Order Ticket** below. Enter your order ID from My orders or your confirmation DM and describe the issue. The owner and Support Staff can review payment, cancellation, fulfillment, or refund concerns privately. Refund eligibility depends on the order and shop policy. Never post passwords, payment card details, verification codes or addresses in public.\n\n*These suggestions do not guarantee order acceptance or fulfillment. The retailer determines whether an order is accepted or canceled.*", footer: { text: "SLABSNGRABSACO · Raffle Shop Support" } }],
       components: [{ type: 1, components: [
         { type: 2, style: 1, label: "Create Order Ticket", custom_id: "ticket:raffle:create", emoji: { name: "🎫" } }
       ] }]
     });
-    const stock = await ensureRaffleChannel("raffle-stock", "Raffle Shop inventory updates and optional stock notifications.");
+    const stock = await ensureRaffleChannel("raffle-stock", "Raffle Shop inventory updates and optional stock notifications.", "🔔");
     const current = await api(`/guilds/${guildId}/channels`);
     const ordered = [shop.id, help.id, stock.id].map(id => current.find(item => item.id === id));
     if (ordered.some(item => item?.parent_id !== category.id)) throw new Error("Raffle category placement not confirmed.");
@@ -2798,7 +2823,8 @@ export function startDiscordCommunity({ token, getChannelId, getAccounts, saveAc
     }
     await raffleShop.configureStockAlerts(stock.id);
     discordCommunityStatus.raffleShop = raffleShop.status();
-    console.log("Raffle category and stock alerts ready:", category.id, shop.id, help.id, stock.id);
+    const confirmedCategory = current.find(item => item.id === category.id);
+    console.log("Raffle Discord channels ready:", confirmedCategory?.name, ...ordered.map(item => item.name));
   }
 
   const ticketPanelFile = path.join(dataDir, "discord-ticket-panel.json");
