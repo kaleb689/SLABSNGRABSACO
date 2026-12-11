@@ -36,9 +36,17 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
     return (await store.read()).orders.filter(order => order.accountId === String(accountId))
       .reverse().map(publicShopOrder);
   }
-  function cartQuote(state, accountId) {
+  function cartQuote(state, accountId, checkoutId) {
     const catalog = shopCatalog(state);
-    const selected = state.carts?.[String(accountId)] || [];
+    let selected = state.carts?.[String(accountId)] || [];
+    if (checkoutId !== undefined) {
+      const saved = state.discordCheckouts?.[String(accountId)];
+      if (!saved || saved.id !== checkoutId || saved.expiresAt <= Date.now()) {
+        throw new ShopError("This checkout link has expired. Open your cart again in Discord.", 404);
+      }
+      selected = state.orders.some(order => order.accountId === String(accountId) && order.requestId === checkoutId &&
+        ["paid", "expired"].includes(order.status)) ? [] : saved.lines;
+    }
     const lines = selected.map(line => {
       const product = catalog.products.find(row => row.id === line.productId);
       const name = product?.name || state.products.find(row => row.id === line.productId)?.name || "Unavailable product";
@@ -63,7 +71,20 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
     });
   }
   const discord = createShopDiscord({ store, phraseCodec, baseUrl, findAccount, updateCart, getOrders,
-    getCart: async accountId => cartQuote(await store.read(), accountId) });
+    getCart: accountId => store.change(state => {
+      const cart = cartQuote(state, accountId);
+      if (!cart.lines.length) return cart;
+      const key = String(accountId);
+      state.discordCheckouts ||= {};
+      const saved = state.discordCheckouts[key];
+      const lines = cart.lines.map(({ productId, quantity }) => ({ productId, quantity }));
+      const reusable = saved && saved.expiresAt > Date.now() && JSON.stringify(saved.lines) === JSON.stringify(lines) &&
+        !state.orders.some(order => order.accountId === key && order.requestId === saved.id &&
+          ["paid", "expired"].includes(order.status));
+      const checkout = reusable ? saved : { id: randomUUID(), lines, expiresAt: Date.now() + 30 * 60000 };
+      state.discordCheckouts[key] = checkout;
+      return { ...cart, checkoutUrl: baseUrl + "/target-raffle-club.html?checkout=" + checkout.id };
+    }) });
 
   function serializeOrder(id, job) {
     const prior = work.get(id) || Promise.resolve();
@@ -147,6 +168,7 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
         throw new ShopError("This checkout is being reconciled. Check My orders shortly.", 409);
       }
       const shop = baseUrl + "/target-raffle-club.html";
+      const returnUrl = shop + (order.discordCheckout ? "?checkout=&order=" : "?order=") + order.id + "#orders";
       const session = await stripe.checkout.sessions.create({
         mode: "payment", payment_method_types: ["card"], client_reference_id: order.accountId,
         customer_email: order.email, expires_at: order.stripeExpiresAt,
@@ -154,7 +176,7 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
         line_items: order.lines.map(line => ({ quantity: line.quantity, price_data: {
           currency: "usd", unit_amount: line.unitCents, product_data: { name: line.name }
         } })),
-        success_url: shop + "?order=" + order.id + "#orders", cancel_url: shop + "?order=" + order.id + "#orders",
+        success_url: returnUrl, cancel_url: returnUrl,
         metadata: { purchase_type: purchaseType, shop_order_id: order.id },
         ...(order.totalCents > 0 ? { payment_intent_data: { metadata: {
           purchase_type: purchaseType, shop_order_id: order.id
@@ -260,7 +282,7 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
   }));
   app.get(customer, requireCustomer, route(async req => {
     const account = await verifiedAccount(req);
-    return { cart: cartQuote(await store.read(), account.id), orders: await getOrders(account.id) };
+    return { cart: cartQuote(await store.read(), account.id, req.query.checkout), orders: await getOrders(account.id) };
   }));
   app.put(customer + "/cart", requireCustomer, route(async req => {
     const account = await verifiedAccount(req);
@@ -268,15 +290,18 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
   }));
   app.post(customer + "/checkout", requireCustomer, route(async req => {
     const account = await verifiedAccount(req);
-    const requestId = req.body?.requestId;
+    const checkoutId = req.body?.checkout;
+    const requestId = checkoutId ?? req.body?.requestId;
     const order = await store.change(state => {
       const previous = state.orders.find(row => row.accountId === String(account.id) && row.requestId === requestId);
       if (previous) return previous;
-      const cart = cartQuote(state, account.id);
+      const cart = cartQuote(state, account.id, checkoutId);
       if (req.body?.totalCents !== cart.totalCents || cart.lines.some(line => line.available < line.quantity)) {
         throw new ShopError("Inventory or pricing changed. Review your cart again.", 409);
       }
-      return reserveShopOrder(state, account, cart.lines, requestId);
+      const reserved = reserveShopOrder(state, account, cart.lines, requestId);
+      if (checkoutId !== undefined) reserved.discordCheckout = true;
+      return reserved;
     });
     return publicShopOrder(await checkout(order));
   }));

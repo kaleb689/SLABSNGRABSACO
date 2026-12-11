@@ -416,18 +416,19 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
       if (action === "search") return await modal("Search the store", "searched:" + view.id, "What are you looking for?", 80);
       if (action === "product") return await modal("Set cart quantity",
         "quantity:" + view.id + ":" + d.data.values[0], "Quantity (0 to remove)", 3);
-      if (action === "help") return await reply("Select a product and enter a quantity. Open Cart to check out. " +
-        "Available stock closes at the displayed time. Paid orders appear in My orders and are confirmed by private Discord DM.");
       const value = String(d.data.components?.flatMap(component => component.components || [component.component])
         .find(component => component?.custom_id === "value")?.value || "");
-      if (["quantity", "cart", "orders"].includes(action)) {
-        await respond(5, { flags: 64 });
-        const update = (content, components = []) => discord.api(
+      if (["quantity", "cart", "orders", "help"].includes(action)) {
+        await respond(6);
+        const back = button("Back to store", "back:" + view.id);
+        const update = (content, ...components) => discord.api(
           "/webhooks/" + discord.appId + "/" + d.token + "/messages/@original",
-          "PATCH", { content, components, allowed_mentions: allowedMentions });
+          "PATCH", { content, embeds: [], components: [row(back, ...components)], allowed_mentions: allowedMentions });
         try {
+          if (action === "help") return await update("Select a product and enter a quantity. Open Cart to check out. " +
+            "Available stock closes at the displayed time. Paid orders appear in My orders and are confirmed by private Discord DM.");
           const account = await findAccount(userId);
-          if (!account) return await update("Link your Discord account on the website to continue.", [row(link("Open website"))]);
+          if (!account) return await update("Link your Discord account on the website to continue.", link("Open website"));
           if (action === "quantity") {
             if (!/^\d{1,3}$/.test(value)) throw new ShopError("Enter a quantity from 0 to 100.");
             await updateCart(account.id, productId, Number(value));
@@ -436,15 +437,16 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
             const orders = await getOrders(account.id);
             return await update(orders.slice(0, 10).map(order => "**" + order.id.slice(0, 8) + "** · " +
               order.status + " · " + money(order.totalCents)).join("\n") || "You have no shop orders.",
-            [row(link("View my orders", shopUrl + "#orders"))]);
+            link("View my orders", shopUrl + "#orders"));
           }
           const cart = await getCart(account.id);
-          const summary = cart.lines.slice(0, 10).map(line =>
+          const visibleLines = cart.lines.slice(0, 5);
+          const summary = visibleLines.map(line =>
             line.quantity + "× " + safe(line.name.slice(0, 85)) + " · " +
               (line.quantity > line.available ? "unavailable" : money(line.unitCents * line.quantity)));
-          return await update(summary.join("\n") + (cart.lines.length > 10 ? "\n+" + (cart.lines.length - 10) + " more" : "") +
+          return await update(summary.join("\n") + (cart.lines.length > visibleLines.length ? "\n+" + (cart.lines.length - visibleLines.length) + " more" : "") +
             (summary.length ? "\n**Total: " + money(cart.totalCents) + "**" : "Your cart is empty."),
-          [row(link("Open cart & checkout", shopUrl + "#cart"))]);
+            ...(cart.checkoutUrl ? [link("Open checkout", cart.checkoutUrl)] : []));
         } catch (error) {
           return await update(error instanceof ShopError ? error.message : "The shop could not update your request.");
         }
@@ -463,7 +465,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
         if (action === "clear") view.categoryId = null;
         view.page = 0;
       }
-      const data = discordShopCatalog(catalog, view);
+      const data = { ...discordShopCatalog(catalog, view), content: "" };
       if (action === "open") {
         const context = discord;
         await respond(4, { ...data, flags: 64 });

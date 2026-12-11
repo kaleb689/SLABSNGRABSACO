@@ -336,8 +336,17 @@ export function createLinkedWinScanner({ store, getSources, authenticate = authe
           for (const row of messages) {
             if (new Date(row.internalDate).getTime() < cutoff) completed.add("uid:" + row.uid);
           }
-          const recent = messages.filter(row => new Date(row.internalDate).getTime() >= cutoff &&
-            !completed.has("uid:" + row.uid));
+          const recent = messages.filter(row => {
+            if (new Date(row.internalDate).getTime() < cutoff || completed.has("uid:" + row.uid)) return false;
+            const subject = row.envelope?.subject;
+            if (!subject) return true;
+            const sender = row.envelope.from?.[0]?.address;
+            const couldBeWin = /raffle|draw|lottery|select|winner|won|chosen|congratulations|purchase opportunity|purchase window/i.test(subject);
+            const couldBeCheckout = checkoutSubject.test(subject) && !failedCheckout.test(subject);
+            if ((!sender || retailerForSender(sender)) && (couldBeWin || couldBeCheckout)) return true;
+            completed.add("uid:" + row.uid);
+            return false;
+          });
           for (const row of recent.filter(row => row.size > maxNoticeBytes)) {
             diagnostics.oversized++;
             completed.add("uid:" + row.uid);

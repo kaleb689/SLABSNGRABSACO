@@ -3,6 +3,17 @@ import { byId as $, money, easternDate, node, action, link, request } from "./ra
 const api = "/api/account/raffle-shop";
 const oldApi = "/api/account/raffle-club";
 const params = new URLSearchParams(location.search);
+const checkoutOnly = params.has("checkout");
+const checkoutLink = params.get("checkout");
+const returnedOrderId = params.get("order");
+if (checkoutOnly) {
+  $("page-title").textContent = "Raffle Checkout";
+  $("store").hidden = true;
+  $("cart").hidden = !checkoutLink;
+  $("cart-nav").hidden = !checkoutLink;
+  $("orders").hidden = !returnedOrderId;
+  $("orders-nav").hidden = !returnedOrderId;
+}
 let catalog = { products: [], categories: [], discounts: [] };
 let customer;
 let sending = false;
@@ -103,8 +114,8 @@ function renderCart() {
   for (const line of cart?.lines || []) {
     const entry = node("div", undefined, "queue-item shop-actions");
     entry.append(node("span", line.quantity + "× " + line.name + " · " +
-      (line.quantity > line.available ? "Quantity unavailable" : money(line.quantity * line.unitCents))),
-    action("Remove", () => run(async () => {
+      (line.quantity > line.available ? "Quantity unavailable" : money(line.quantity * line.unitCents))));
+    if (!checkoutOnly) entry.append(action("Remove", () => run(async () => {
       customer.cart = await request(api + "/cart", "PUT", { productId: line.productId, quantity: 0 });
       checkoutRequestId = undefined;
       renderProducts();
@@ -117,7 +128,8 @@ function renderCart() {
 }
 
 function renderOrders() {
-  $("order-items").replaceChildren(...(customer?.orders || []).map(order => {
+  const orders = (customer?.orders || []).filter(order => !checkoutOnly || order.id === returnedOrderId);
+  $("order-items").replaceChildren(...orders.map(order => {
     const card = node("article", undefined, "queue-item" + (params.get("order") === order.id ? " shop-progress" : ""));
     card.append(node("h3", order.id.slice(0, 8) + " · " + money(order.totalCents)),
       node("p", order.status + " · " + easternDate(order.createdAt)),
@@ -147,8 +159,8 @@ function renderCategories() {
 
 async function load() {
   const [products, account] = await Promise.all([
-    request("/api/raffle-shop/catalog"),
-    request(api).catch(error => {
+    checkoutOnly ? Promise.resolve(catalog) : request("/api/raffle-shop/catalog"),
+    request(api + (checkoutLink ? "?checkout=" + encodeURIComponent(checkoutLink) : "")).catch(error => {
       if (error.status === 401 || error.status === 403) return null;
       throw error;
     })
@@ -156,9 +168,16 @@ async function load() {
   catalog = products;
   if (catalog.discordUrl) $("discord").href = catalog.discordUrl;
   customer = account;
-  $("access").hidden = Boolean(customer);
-  renderCategories();
-  renderProducts();
+  $("checkout-signin").hidden = !checkoutOnly || Boolean(customer);
+  $("access").hidden = checkoutOnly || Boolean(customer);
+  if (!checkoutOnly) {
+    renderCategories();
+    renderProducts();
+  }
+  if (checkoutOnly && checkoutLink) {
+    const openOrder = customer?.orders.find(order => ["creating", "reserved"].includes(order.status));
+    if (openOrder) location.assign("?checkout=&order=" + openOrder.id + "#orders");
+  }
   renderCart();
   renderOrders();
 }
@@ -175,7 +194,8 @@ async function checkout() {
   checkoutRequestId ||= crypto.randomUUID();
   try {
     const order = await request(api + "/checkout", "POST", {
-      requestId: checkoutRequestId, totalCents: customer.cart.totalCents
+      requestId: checkoutRequestId, totalCents: customer.cart.totalCents,
+      ...(checkoutLink ? { checkout: checkoutLink } : {})
     });
     if (order.checkoutUrl) location.assign(order.checkoutUrl);
     else await load();
@@ -196,6 +216,7 @@ checkoutLimits.addEventListener("close", () => {
   if (checkoutLimits.returnValue === "continue") void run(checkout);
 });
 $("refresh").addEventListener("click", () => run(load));
+$("checkout-refresh").addEventListener("click", () => run(load));
 $("search").addEventListener("input", renderProducts);
 $("category").addEventListener("change", renderProducts);
 $("legacy-billing").addEventListener("click", () => run(async () => {
@@ -224,12 +245,12 @@ run(async () => {
     await request(api + "/orders/" + returned.id + "/reconcile", "POST");
     await load();
   }
-  await legacy().catch(() => {});
+  if (!checkoutOnly) await legacy().catch(() => {});
 });
 
 let refreshingStock = false;
 setInterval(async () => {
-  if (document.hidden || checkoutLimits.open || sending || refreshingStock || $("products").contains(document.activeElement)) return;
+  if (checkoutOnly || document.hidden || checkoutLimits.open || sending || refreshingStock || $("products").contains(document.activeElement)) return;
   const current = catalog;
   refreshingStock = true;
   try {

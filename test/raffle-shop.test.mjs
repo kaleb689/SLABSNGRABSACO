@@ -449,3 +449,43 @@ test("Discord opens one private catalog per user and searches update it in place
   assert.equal(searched.body.type, 7);
   assert.match(searched.body.data.embeds[0].description, /One Piece/);
 });
+
+test("Discord edits the cart in place and its checkout link purchases only the saved selection", async t => {
+  const { service, customer, product, sessions } = await setup(t);
+  const calls = [];
+  const guildId = "111111111111111111", channelId = "222222222222222222", appId = "333333333333333333";
+  await service.discord.provision({
+    guildId, appId, channels: [{ id: channelId, type: 0, name: "raffle-shop" }],
+    async api(route, method, body) {
+      calls.push({ route, method, body });
+      if (route.endsWith("/roles")) return [{ id: "666666666666666666", name: "Raffle Club", permissions: "0" }];
+      return { id: "777777777777777777" };
+    }
+  });
+  const click = (action, extra) => service.discord.handle({
+    guild_id: guildId, channel_id: channelId, id: "test", token: "interaction",
+    member: { user: { id: accounts[0].discordUserId } }, data: { custom_id: "raffleshop:" + action, ...extra }
+  });
+  await click("open");
+  const original = calls.find(call => call.route.endsWith("/callback")).body.data;
+  const viewId = original.components[0].components[0].custom_id.split(":").at(-1);
+  await click("quantity:" + viewId + ":" + product.id, {
+    components: [{ components: [{ custom_id: "value", value: "1" }] }]
+  });
+  assert.equal(calls.at(-2).body.type, 6);
+  const cart = calls.at(-1);
+  assert.equal(cart.method, "PATCH");
+  assert.deepEqual(cart.body.embeds, []);
+  const link = cart.body.components[0].components.find(component => component.url);
+  const checkoutId = new URL(link.url).searchParams.get("checkout");
+  assert.ok(checkoutId);
+  assert.equal((await customer("other", "?checkout=" + checkoutId)).status, 404);
+  await customer("buyer", "/cart", "PUT", { productId: product.id, quantity: 0 });
+  const snapshot = await customer("buyer", "?checkout=" + checkoutId);
+  assert.deepEqual(snapshot.data.cart.lines.map(line => [line.productId, line.quantity]), [[product.id, 1]]);
+  const purchase = await customer("buyer", "/checkout", "POST", { checkout: checkoutId, totalCents: 500 });
+  assert.equal(purchase.status, 200);
+  const [session] = sessions.values();
+  assert.deepEqual(session.line_items.map(line => [line.price_data.product_data.name, line.quantity]), [[product.name, 1]]);
+  assert.match(session.success_url, /\?checkout=&order=/);
+});

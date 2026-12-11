@@ -2,22 +2,24 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="referrer" content="same-origin">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Raffle Shop | SLABSNGRABSACO</title>
   <link rel="stylesheet" href="/target-raffle-club.css">
   <link rel="stylesheet" href="/raffle-shop.css?v=3">
-  <script type="module" src="/target-raffle-club-page.js?v=7"></script>
+  <script type="module" src="/target-raffle-club-page.js?v=8"></script>
 </head>
 <body>
   <header class="top">
     <a class="brand" href="/"><img src="/slabsngrabs-aco-logo-transparent.png" alt="">SLABSNGRABSACO</a>
-    <nav><a href="/#my-profile">My Profile</a><a href="/join-discord" id="discord">Discord</a><a href="#cart">Cart</a><a href="#orders">My orders</a></nav>
+    <nav><a href="/#my-profile">My Profile</a><a href="/join-discord" id="discord">Discord</a><a href="#cart" id="cart-nav">Cart</a><a href="#orders" id="orders-nav">My orders</a></nav>
   </header>
   <main class="content shop">
-    <h1>Raffle Shop</h1>
+    <h1 id="page-title">Raffle Shop</h1>
     <p id="message" role="status" aria-live="polite"></p>
+    <p id="checkout-signin" hidden><a href="/#my-profile" target="_blank" rel="noopener">Sign in with your linked Discord account</a>, then return here and <button id="checkout-refresh" type="button" class="secondary">Reload checkout</button>.</p>
     <p id="access" hidden>Sign in and link Discord in <a href="/#my-profile">My Profile</a> to buy and view orders.</p>
-    <section class="queue-panel" aria-labelledby="store-title">
+    <section id="store" class="queue-panel" aria-labelledby="store-title">
       <div class="queue-head"><h2 id="store-title">Store</h2><button id="refresh" class="secondary" type="button">Refresh</button></div>
       <div class="shop-tools">
         <label>Search <input id="search" type="search" placeholder="Product or SKU"></label>
