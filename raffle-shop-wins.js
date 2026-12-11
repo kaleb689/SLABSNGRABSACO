@@ -147,19 +147,21 @@ function checkoutProductTitle(value) {
     .replace(/^(?:\s*https?:\/\/\S+\s*)+$/i, ""));
 }
 
-function checkoutLineItemTitles(body) {
+function checkoutLineItems(body) {
   const lines = body.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  const titles = new Set();
+  const items = [];
   let start = 0;
   for (const [index, line] of lines.entries()) {
-    if (!/^(?:qty|quantity)\s*:?\s*\d+\b/i.test(line)) continue;
-    const preceding = lines.slice(Math.max(start, index - 12), index);
-    const title = preceding.filter(candidate => !/^https?:\/\/|^\[[^\]]*\]\(https?:|^\$|^\d+\s*(?:items?|each)\b/i.test(candidate))
-      .map(checkoutProductTitle).filter(Boolean).at(-1);
-    if (title) titles.add(title);
+    const quantity = Number(line.match(/^(?:qty|quantity)\s*:?\s*(\d{1,4})\b/i)?.[1]);
+    if (!quantity) continue;
+    const preceding = lines.slice(Math.max(start, index - 12), index)
+      .filter(candidate => !/^https?:\/\/|^\[[^\]]*\]\(https?:|^\$|^\d+\s*(?:items?|each)\b/i.test(candidate))
+      .slice(-4);
+    const titles = preceding.map((_, offset) => checkoutProductTitle(preceding.slice(offset).join(" "))).reverse();
+    items.push({ titles, quantity });
     start = index + 1;
   }
-  return titles;
+  return items;
 }
 
 export function identifyRaffleCheckout({ subject, sender, text, html, recipientEmail, messageId, receivedAt }, products) {
@@ -183,28 +185,31 @@ export function identifyRaffleCheckout({ subject, sender, text, html, recipientE
     if (sku) linkedSkus.add(sku);
   }
   const retailerProducts = products.filter(product => normalize(product.retailer) === normalize(retailer));
-  const itemIds = new Set();
-  for (const title of checkoutLineItemTitles(orderText)) {
-    const exact = retailerProducts.filter(product => checkoutProductTitle(product.name) === title);
+  const itemQuantities = new Map();
+  for (const { titles, quantity } of checkoutLineItems(orderText)) {
+    const exact = retailerProducts.filter(product => titles.includes(checkoutProductTitle(product.name)));
     const candidates = exact.length ? exact : retailerProducts.filter(product => {
       const name = checkoutProductTitle(product.name);
       // A distinctive catalog title may end mid-word if the owner shortened it.
-      return name.length >= 16 && name.split(" ").length >= 4 && title.startsWith(name);
+      return name.length >= 16 && name.split(" ").length >= 4 && titles.some(title => title.startsWith(name));
     });
-    if (candidates.length === 1) itemIds.add(candidates[0].id);
+    if (candidates.length === 1) {
+      const id = candidates[0].id;
+      itemQuantities.set(id, (itemQuantities.get(id) || 0) + quantity);
+    }
   }
   const itemNames = new Set(orderText.split(/\r?\n/).map(checkoutProductTitle));
   const orderNumber = (header + "\n" + body).match(
-    /\border\s*(?:(?:number|id)\s*[:#]?|#)\s*([\w-]{5,64})\b/i
+    /\border\s*(?:(?:number|id)\s*[:#]?|#\s*:?)\s*([\w-]{5,64})\b/i
   )?.[1]?.toUpperCase();
   return retailerProducts.filter(product => {
-    if (itemIds.has(product.id)) return true;
+    if (itemQuantities.has(product.id)) return true;
     if (explicitSkus.size) return explicitSkus.has(skuKey(product.sku));
     if (linkedSkus.size === 1 && linkedSkus.has(skuKey(product.sku))) return true;
     const name = normalize(product.name);
     return name.length >= 12 && itemNames.has(name);
   }).map(product => ({
-    retailer, recipientEmail, productId: product.id, receivedAt,
+    retailer, recipientEmail, productId: product.id, receivedAt, quantity: itemQuantities.get(product.id) || 1,
     id: hash("raffle-checkout-message", retailer, recipientEmail, product.id, messageId),
     ...(orderNumber ? { orderId: hash("raffle-checkout-order", retailer, recipientEmail, product.id, orderNumber) } : {})
   }));
@@ -444,8 +449,9 @@ export function createLinkedWinScanner({ store, getSources, authenticate = authe
         const source = sources[index];
         try {
           const matches = [];
+          const mailboxCheckouts = [];
           try {
-            await scanSource(source, products, matches, checkouts, result.diagnostics);
+            await scanSource(source, products, matches, mailboxCheckouts, result.diagnostics);
             result.scanned++;
           } catch (failure) {
             const reason = failure.scanFailure || mailboxFailureReason(failure);
@@ -459,7 +465,8 @@ export function createLinkedWinScanner({ store, getSources, authenticate = authe
             });
             if (matches.length) result.diagnostics.partialInboxes++;
           }
-          if (!matches.length) continue;
+          checkouts.push(...mailboxCheckouts);
+          if (!matches.length && !mailboxCheckouts.length) continue;
           const changes = await store.change(state => {
             state.wins ||= [];
             const byId = new Map(state.wins.map(win => [win.id, win]));
@@ -504,11 +511,14 @@ export function createLinkedWinScanner({ store, getSources, authenticate = authe
                 updated++;
               }
             }
-            return added || updated ? { added, updated } : undefined;
+            const checkedOut = mailboxCheckouts.sort((a, b) => a.receivedAt - b.receivedAt)
+              .reduce((count, checkout) => count + applyRaffleCheckout(state, checkout), 0);
+            return added || updated || checkedOut ? { added, updated, checkedOut } : undefined;
           });
           if (changes) {
             result.wins += changes.added;
             result.updated += changes.updated;
+            result.checkedOut += changes.checkedOut;
             revision = randomUUID();
           }
         } finally {
@@ -526,7 +536,8 @@ export function createLinkedWinScanner({ store, getSources, authenticate = authe
       if (autoStocked || checkedOut) return { autoStocked, checkedOut };
     });
     if (stock) {
-      Object.assign(result, stock);
+      result.autoStocked = stock.autoStocked;
+      result.checkedOut += stock.checkedOut;
       revision = randomUUID();
     }
     result.scannedAt = new Date().toISOString();

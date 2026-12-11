@@ -416,7 +416,7 @@ test("checkout line items match shortened catalog names across products and excl
       "Quantity: 1",
       "$39.99 each",
       "Up next, just for you:",
-      "One Piece Card Game - Shanks/Buggy Starter Deck",
+      "One Piece Card Game - Shanks/Benn.Beckman - Illustration Box IB-10",
       "TCIN: 1012438501"
     ].join("\n"),
     html: '<a href="https://www.target.com/p/-/A-1012438500">Vinsmoke</a><h3>Up next, just for you:</h3>' +
@@ -424,6 +424,32 @@ test("checkout line items match shortened catalog names across products and excl
   };
   assert.deepEqual(identifyRaffleCheckout(email, products).map(item => item.productId), ["vinsmoke", "unova"]);
   assert.deepEqual(identifyRaffleCheckout({
-    ...email, text: "One Piece Card Game - Shanks/Buggy Starter Deck\nQty: 1\n$14.99 each", html: ""
+    ...email, text: "One Piece Card Game - Shanks/Benn.Beckman - Illustration Box IB-10\nQty: 1\n$14.99 each", html: ""
   }, products).map(item => item.productId), ["shanks"]);
+});
+
+test("Target's order-number colon and wrapped item title preserve the purchased quantity", () => {
+  const vinsmoke = { ...product, sku: "1012438500",
+    name: "One Piece Card Game: Vinsmoke Sanji/Charlotte Pudding - Illustration Box IB-09" };
+  const mail = {
+    ...message, subject: "Thanks for shopping with us! Here's your order #:1234567890.",
+    recipientEmail: "winner@example.test", messageId: "<target-template@target.com>",
+    receivedAt: receivedAt + 60000,
+    text: "Thanks for your order!\nOne Piece Card Game: Vinsmoke\nSanji/Charlotte Pudding - Illustration Box IB-\n09\nQty: 2\n$23.99 / ea"
+  };
+  const [checkout] = identifyRaffleCheckout(mail, [vinsmoke]);
+  assert.equal(checkout.quantity, 2);
+  assert.ok(checkout.orderId);
+  const state = { categories: [], products: [vinsmoke], allocations: [], wins: [
+    { ...identifyRaffleWin({ ...message, text: "TCIN: 1012438500" }, [vinsmoke]),
+      id: "matched", recipientEmail: mail.recipientEmail },
+    { ...identifyRaffleWin({ ...message, text: "TCIN: 1012438500" }, [vinsmoke]),
+      id: "other", recipientEmail: "other@example.test" }
+  ] };
+  for (const win of state.wins) {
+    approveRaffleWin(state, win.id, { authorized: true, productId: vinsmoke.id, quantity: 2 }, receivedAt);
+  }
+  assert.equal(applyRaffleCheckout(state, checkout, mail.receivedAt), 2);
+  assert.equal(applyRaffleCheckout(state, checkout, mail.receivedAt), 0);
+  assert.ok(state.allocations.filter(unit => unit.sourceId === "other").every(unit => unit.status === "available"));
 });

@@ -161,16 +161,23 @@ export function applyRaffleCheckout(state, checkout, now = Date.now()) {
     Date.parse(unit.expiresAt) > now && checkout.receivedAt < Date.parse(unit.expiresAt) &&
     emailAllocationMatches(unit, product, wins.get(unit.sourceId)));
   if (new Set(candidates.map(unit => unit.sourceId)).size !== 1) return 0;
-  const unit = candidates.find(row => row.status === "available");
-  if (!unit || candidates.some(row => ["reserved", "sold"].includes(row.status))) return 0;
+  if (candidates.some(row => ["reserved", "sold"].includes(row.status))) return 0;
+  const quantity = validInt(checkout.quantity, 1, 10000) ? checkout.quantity : 1;
+  const units = candidates.filter(row => row.status === "available")
+    .sort((left, right) => left.expiresAt.localeCompare(right.expiresAt) || left.id.localeCompare(right.id))
+    .slice(0, quantity);
+  if (!units.length) return 0;
 
   const listing = listingInventory(state, now).get(product.id);
-  if (product.listingLimit && listing.posted.includes(unit)) unit.listingLimitId = product.listingLimit.id;
-  else delete unit.listingLimitId;
-  queueRemovedStock(state, product, [unit]);
-  unit.status = "checked-out";
-  unit.retailerCheckout = { id: checkout.id, orderId: checkout.orderId, receivedAt: checkout.receivedAt };
-  return 1;
+  const posted = new Set(listing.posted.map(unit => unit.id));
+  queueRemovedStock(state, product, units);
+  for (const unit of units) {
+    if (product.listingLimit && posted.has(unit.id)) unit.listingLimitId = product.listingLimit.id;
+    else delete unit.listingLimitId;
+    unit.status = "checked-out";
+    unit.retailerCheckout = { id: checkout.id, orderId: checkout.orderId, receivedAt: checkout.receivedAt };
+  }
+  return units.length;
 }
 
 const targetCatalogTitles = new Map([
