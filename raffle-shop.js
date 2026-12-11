@@ -2,7 +2,7 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import express from "express";
 import {
   createShopStore, shopCatalog, shopId, snowflake, saveShopSetting, importShopAllocation,
-  reserveShopOrder, applyShopSession, emailAllocationMatches, winPhraseEnvelope, shopListingQuantities, setShopListingQuantity, removeShopAllocation, publicShopOrder, ShopError, purchaseType
+  reserveShopOrder, applyShopSession, emailAllocationMatches, winPhraseEnvelope, shopListingQuantities, setShopListingQuantity, removeShopAllocation, publicShopOrder, retailerCheckoutLimit, ShopError, purchaseType
 } from "./raffle-shop-store.js";
 import { sendBackgroundAdminPush } from "./admin-push.js";
 import { createShopDiscord } from "./raffle-shop-discord.js";
@@ -42,7 +42,7 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
     const lines = selected.map(line => {
       const product = catalog.products.find(row => row.id === line.productId);
       const name = product?.name || state.products.find(row => row.id === line.productId)?.name || "Unavailable product";
-      return { ...line, name, unitCents: product?.unitCents ?? null, available: product?.available ?? 0 };
+      return { ...line, name, unitCents: product?.unitCents ?? null, available: product?.available ?? 0, checkoutLimit: product?.checkoutLimit ?? null };
     });
     return { lines, totalCents: lines.reduce((total, line) => total + line.quantity * (line.unitCents ?? 0), 0) };
   }
@@ -324,7 +324,7 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
       }
       return { productId: line.productId, sku: line.sku, name: line.name, sources: [...sources.values()] };
     };
-    return { categories: state.categories, products: state.products, discounts: state.discounts,
+    return { categories: state.categories, products: state.products.map(product => ({ ...product, checkoutLimit: retailerCheckoutLimit(product) })), discounts: state.discounts,
       listingQuantities: shopListingQuantities(state), allocations: state.allocations.map(row => {
         if (row.status !== "available") return row;
         if (Date.parse(row.expiresAt) <= Date.now()) return { ...row, status: "expired" };

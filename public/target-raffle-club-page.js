@@ -59,7 +59,8 @@ function renderProducts() {
     const values = [
       ["Price", price], ["Available", node("dd", product.available + "/" + (product.stockTotal ?? product.available))],
       ["Retailer", node("dd", product.retailer)], ["Raffle expires", node("dd", easternDate(product.expiresAt))],
-      ["Shipping", node("dd", product.shipping)], ["SKU", sku]
+      ["Shipping", node("dd", product.shipping)], ["SKU", sku],
+      ["Retailer checkout limit", node("dd", String(product.checkoutLimit))]
     ];
     for (const [title, value] of values) {
       const fact = node("div");
@@ -184,7 +185,16 @@ async function checkout() {
     throw error;
   }
 }
-$("checkout").addEventListener("click", () => run(checkout));
+const checkoutLimits = $("checkout-limits");
+$("checkout").addEventListener("click", () => {
+  $("checkout-limits-items").replaceChildren(...customer.cart.lines.map(line =>
+    node("li", line.name + " · limit " + line.checkoutLimit)));
+  checkoutLimits.returnValue = "";
+  checkoutLimits.showModal();
+});
+checkoutLimits.addEventListener("close", () => {
+  if (checkoutLimits.returnValue === "continue") void run(checkout);
+});
 $("refresh").addEventListener("click", () => run(load));
 $("search").addEventListener("input", renderProducts);
 $("category").addEventListener("change", renderProducts);
@@ -219,7 +229,7 @@ run(async () => {
 
 let refreshingStock = false;
 setInterval(async () => {
-  if (document.hidden || sending || refreshingStock || $("products").contains(document.activeElement)) return;
+  if (document.hidden || checkoutLimits.open || sending || refreshingStock || $("products").contains(document.activeElement)) return;
   const current = catalog;
   refreshingStock = true;
   try {
@@ -230,7 +240,9 @@ setInterval(async () => {
     renderCategories();
     if (customer) {
       for (const line of customer.cart.lines) {
-        line.available = catalog.products.find(product => product.id === line.productId)?.available ?? 0;
+        const product = catalog.products.find(product => product.id === line.productId);
+        line.available = product?.available ?? 0;
+        line.checkoutLimit = product?.checkoutLimit ?? null;
       }
     }
     renderProducts();

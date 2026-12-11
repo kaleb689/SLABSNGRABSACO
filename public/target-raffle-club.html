@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Raffle Shop | SLABSNGRABSACO</title>
   <link rel="stylesheet" href="/target-raffle-club.css">
-  <link rel="stylesheet" href="/raffle-shop.css?v=2">
-  <script type="module" src="/target-raffle-club-page.js?v=6"></script>
+  <link rel="stylesheet" href="/raffle-shop.css?v=3">
+  <script type="module" src="/target-raffle-club-page.js?v=7"></script>
 </head>
 <body>
   <header class="top">
@@ -32,6 +32,17 @@
       <p id="cart-total"></p>
       <button id="checkout" type="button" disabled>Continue to Stripe</button>
     </section>
+    <dialog id="checkout-limits" aria-labelledby="checkout-limits-title" aria-describedby="checkout-limits-note">
+      <form method="dialog">
+        <h2 id="checkout-limits-title">Retailer checkout limits</h2>
+        <p id="checkout-limits-note">Check the maximum quantity allowed per item when you place your order with the retailer.</p>
+        <ul id="checkout-limits-items"></ul>
+        <div class="shop-actions">
+          <button type="submit" class="secondary" value="close" autofocus>Close</button>
+          <button type="submit" value="continue">Continue to Stripe</button>
+        </div>
+      </form>
+    </dialog>
     <section id="orders" class="queue-panel" aria-labelledby="orders-title">
       <h2 id="orders-title">My orders</h2>
       <div id="order-items" class="queue-list"></div>

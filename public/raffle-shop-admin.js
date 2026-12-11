@@ -62,6 +62,9 @@ function catalogForm(form, table, item = {}) {
     control(form, "SKU", "sku", { value: item.sku, maxlength: 64, pattern: "[a-zA-Z0-9_\\-]{1,64}" });
     control(form, "Price (USD)", "price", { value: item.priceCents == null ? "" : (item.priceCents / 100).toFixed(2),
       type: "number", min: 0, max: 999999.99, step: ".01" });
+    control(form, "Retailer checkout limit", "checkoutLimit", {
+      value: item.checkoutLimit ?? (item.sku === "1013645543" ? 1 : 2), type: "number", min: 1, max: 100, step: 1
+    });
     control(form, "Retailer", "retailer", { value: item.retailer, maxlength: 60 });
     control(form, "Shipping", "shipping", { value: item.shipping, maxlength: 200 });
     control(form, "Public product page URL", "productUrl", { value: item.productUrl, type: "url", required: false });
@@ -90,7 +93,10 @@ function catalogForm(form, table, item = {}) {
     async fields => {
       const body = Object.fromEntries(fields);
       body.active = fields.has("active");
-      if (table === "products") body.priceCents = Math.round(Number(body.price) * 100);
+      if (table === "products") {
+        body.priceCents = Math.round(Number(body.price) * 100);
+        body.checkoutLimit = Number(body.checkoutLimit);
+      }
       if (table === "discounts") {
         body[body.kind === "percent" ? "basisPoints" : "amountCents"] = Math.round(Number(body.amount) * 100);
         body.startsAt = body.startsAt ? new Date(body.startsAt).getTime() : null;

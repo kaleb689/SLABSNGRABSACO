@@ -41,7 +41,7 @@ export function discordShopCatalog(catalog, view, festive = christmasActive()) {
     };
     if (section !== previous) sections.push(section);
     section.lines.push("• **" + product.available + "×** " + safe(product.name) +
-      " · " + price(product) + " · expires " + timestamp(product.expiresAt));
+      " · " + price(product) + " · limit " + product.checkoutLimit + " · expires " + timestamp(product.expiresAt));
   }
   const descriptions = [
     (filters.length ? filters.map(safe).join(" / ") : "Showing everything for sale") +
@@ -58,6 +58,7 @@ export function discordShopCatalog(catalog, view, festive = christmasActive()) {
       fields: [
         { name: "Price", value: price(product), inline: true },
         { name: "Available", value: product.available + "/" + (product.stockTotal ?? product.available), inline: true },
+        { name: "Retailer checkout limit", value: String(product.checkoutLimit), inline: true },
         { name: "Retailer", value: safe(product.retailer), inline: true },
         { name: "SKU", value: product.productUrl ? "[" + safe(product.sku) + "](<" + product.productUrl + ">)" : safe(product.sku), inline: true },
         { name: "Raffle expires", value: "⌛ Expires " + timestamp(product.expiresAt) },
@@ -140,6 +141,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
     discord = { ...context, channelId: channel.id,
       controlsChannelId: discord?.guildId === context.guildId ? discord.controlsChannelId : undefined,
       stockChannelId: discord?.guildId === context.guildId ? discord.stockChannelId : undefined,
+      helpChannelId: discord?.guildId === context.guildId ? discord.helpChannelId : undefined,
       stockRoleId: discord?.guildId === context.guildId ? discord.stockRoleId : undefined,
       verifiedRoleId: discord?.guildId === context.guildId ? discord.verifiedRoleId : undefined };
     void ensureVerifiedRole().catch(error => console.error("Raffle verified role provisioning:", error.message));
@@ -147,7 +149,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
   }
 
 
-  async function configureStockAlerts(channelId) {
+  async function configureStockAlerts(channelId, helpChannelId) {
     if (!discord || !snowflake(channelId)) throw new Error("Raffle stock alerts channel is not ready.");
     const { api, guildId } = discord;
     const name = "Raffle Stock Alerts";
@@ -161,6 +163,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
     });
     if (!snowflake(role?.id) || role.managed || String(role.permissions) !== "0") throw new Error("Stock alert role setup failed.");
     discord.stockChannelId = channelId;
+    discord.helpChannelId = helpChannelId;
     discord.stockRoleId = role.id;
     void publishStockAlerts();
   }
@@ -199,7 +202,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
       const pending = await store.change(state => {
         const products = shopCatalog(state).products.map(product => ({
           id: product.id, name: product.name, available: product.available, stockTotal: product.stockTotal,
-          unitCents: product.unitCents, expiresAt: product.expiresAt
+          unitCents: product.unitCents, expiresAt: product.expiresAt, checkoutLimit: product.checkoutLimit
         })).sort((a,b) => a.id.localeCompare(b.id));
         const digest = createHash("sha256").update(JSON.stringify(products)).digest("hex");
         const prior = state.stockAlert;
@@ -217,7 +220,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
         const alertProducts = pending.products.slice(0, 10);
         const details = alertProducts.map(product =>
           "**" + product.available + "/" + (product.stockTotal ?? product.available) + " available** · " + safe(product.name) + " — **" + money(product.unitCents) +
-          "**\nExpires " + timestamp(product.expiresAt)).join("\n\n");
+          "** · retailer checkout limit " + product.checkoutLimit + "\nExpires " + timestamp(product.expiresAt)).join("\n\n");
         const ping = !pending.initial;
         const sent = await context.api("/channels/" + context.stockChannelId + "/messages", "POST", {
           content: ping ? "<@&" + context.stockRoleId + ">" : "",
@@ -317,7 +320,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
   }
   async function handle(d) {
     if (!discord || d.guild_id !== discord.guildId ||
-        (d.channel_id !== discord.channelId && d.channel_id !== discord.controlsChannelId && d.channel_id !== discord.stockChannelId)) return false;
+        (d.channel_id !== discord.channelId && d.channel_id !== discord.controlsChannelId && d.channel_id !== discord.stockChannelId && d.channel_id !== discord.helpChannelId)) return false;
     const userId = String(d.member?.user?.id || "");
     if (!snowflake(userId)) return false;
     const [, action, viewId, productId] = String(d.data.custom_id).split(":");
@@ -335,6 +338,17 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
       components: [row({ type: 4, style: 1, custom_id: "value", label, max_length: max, required: true })]
     });
     try {
+      if (action === "checkout-limits" && d.channel_id === discord.helpChannelId) {
+        const { products } = shopCatalog(await store.read());
+        const visible = products.slice(0, 10);
+        const description = visible.map(product =>
+          "**" + safe(product.name) + "** · limit " + product.checkoutLimit + " · SKU " + safe(product.sku)).join("\n\n");
+        return await respond(4, {
+          flags: 64, allowed_mentions: allowedMentions,
+          embeds: [{ title: "Retailer checkout limits", description: description || "No products are currently listed." }],
+          components: [row(link("Open Raffle Shop"))]
+        });
+      }
       if (action === "stock-toggle") {
         if (d.channel_id !== discord.stockChannelId || !discord.stockRoleId) return await reply("Use the stock alerts channel.");
         const enabled = (d.member?.roles || []).includes(discord.stockRoleId);

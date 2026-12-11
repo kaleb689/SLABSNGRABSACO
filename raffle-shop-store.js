@@ -10,6 +10,10 @@ export const purchaseType = "raffle_shop";
 const tables = ["categories", "products", "discounts", "allocations", "orders"];
 const cleanText = (value, max) => String(value ?? "").trim().replace(/\s+/g, " ").slice(0, max);
 const validInt = (value, min, max) => typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
+export function retailerCheckoutLimit(product) {
+  return validInt(product.checkoutLimit, 1, 100) ? product.checkoutLimit : product.sku === "1013645543" ? 1 : 2;
+}
+
 export class ShopError extends Error {
   constructor(message, status = 400) {
     super(message);
@@ -204,7 +208,7 @@ export function shopCatalog(state, now = Date.now()) {
     .map(product => {
       const { listingLimit, ...listing } = product;
       const { posted, depleted } = inventory.get(product.id);
-      return { ...listing, ...publicProductDetails(product), available: posted.length, stockTotal: posted.length + depleted.length, expiresAt: posted[0].expiresAt,
+      return { ...listing, ...publicProductDetails(product), checkoutLimit: retailerCheckoutLimit(product), available: posted.length, stockTotal: posted.length + depleted.length, expiresAt: posted[0].expiresAt,
         ...quoteRaffleProduct(product, 1, state.discounts, now) };
     });
   const saleIds = new Set(products.map(product => product.discountId));
@@ -258,7 +262,11 @@ export function saveShopSetting(state, table, input, id = randomUUID()) {
         state.products.some(product => product.sku === sku && product.id !== id)) {
       throw new ShopError("Enter a unique SKU, category, price, retailer and shipping details.");
     }
-    Object.assign(row, { sku, retailer, shipping, imageUrl, ...(productUrl ? { productUrl } : {}), categoryId: input.categoryId, priceCents: input.priceCents });
+    if (input.checkoutLimit !== undefined && !validInt(input.checkoutLimit, 1, 100)) {
+      throw new ShopError("Enter a checkout limit from 1 to 100.");
+    }
+    const checkoutLimit = input.checkoutLimit ?? current?.checkoutLimit;
+    Object.assign(row, { sku, retailer, shipping, imageUrl, ...(checkoutLimit === undefined ? {} : { checkoutLimit }), ...(productUrl ? { productUrl } : {}), categoryId: input.categoryId, priceCents: input.priceCents });
   }
   if (table === "discounts") {
     const { scope, kind, targetId, startsAt, endsAt } = input;
