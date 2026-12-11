@@ -40,7 +40,7 @@ export function discordShopCatalog(catalog, view, festive = christmasActive()) {
       lines: ["**" + safe(categoryNames.get(product.categoryId)) + "**"]
     };
     if (section !== previous) sections.push(section);
-    section.lines.push("• **" + product.available + "×** " + safe(product.name.slice(0, 80)) +
+    section.lines.push("• **" + product.available + "×** " + safe(product.name) +
       " · " + price(product) + " · expires " + timestamp(product.expiresAt));
   }
   const descriptions = [
@@ -59,6 +59,7 @@ export function discordShopCatalog(catalog, view, festive = christmasActive()) {
         { name: "Price", value: price(product), inline: true },
         { name: "Available", value: product.available + "/" + (product.stockTotal ?? product.available), inline: true },
         { name: "Retailer", value: safe(product.retailer), inline: true },
+        { name: "SKU", value: product.productUrl ? "[" + safe(product.sku) + "](<" + product.productUrl + ">)" : safe(product.sku), inline: true },
         { name: "Raffle expires", value: "⌛ Expires " + timestamp(product.expiresAt) },
         { name: "Shipping", value: safe(product.shipping) }
       ]
@@ -66,7 +67,7 @@ export function discordShopCatalog(catalog, view, festive = christmasActive()) {
   const components = [];
   if (visible.length) components.push(row({ type: 3, custom_id: "raffleshop:product:" + view.id,
     placeholder: "Choose a product", options: visible.map(product => ({
-      label: product.name.slice(0, 100), value: product.id,
+      label: product.name.length <= 100 ? product.name : "SKU " + product.sku, value: product.id,
       description: (product.available + " available · " + money(product.unitCents) + " each" +
         (product.regularUnitCents > product.unitCents ? " (" +
           Math.round(100 * (1 - product.unitCents / product.regularUnitCents)) + "% off)" : "")).slice(0, 100)
@@ -213,8 +214,9 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
       });
       if (pending) {
         const total = pending.products.reduce((sum, item) => sum + item.available, 0);
-        const details = pending.products.slice(0, 15).map(product =>
-          "**" + product.available + "/" + (product.stockTotal ?? product.available) + " available** · " + safe(product.name.slice(0, 130)) + " — **" + money(product.unitCents) +
+        const alertProducts = pending.products.slice(0, 10);
+        const details = alertProducts.map(product =>
+          "**" + product.available + "/" + (product.stockTotal ?? product.available) + " available** · " + safe(product.name) + " — **" + money(product.unitCents) +
           "**\nExpires " + timestamp(product.expiresAt)).join("\n\n");
         const ping = !pending.initial;
         const sent = await context.api("/channels/" + context.stockChannelId + "/messages", "POST", {
@@ -222,7 +224,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
           embeds: [{ title: (pending.festive ? "🔔 Christmas raffle" : "📦 Raffle") + " stock update · " + total + " available",
             color: pending.festive ? 0xb42336 : 0xf4a940,
             description: (details || "No items are currently in stock.") +
-              (pending.products.length > 15 ? "\n\n+" + (pending.products.length - 15) + " more products in the shop." : ""),
+              (pending.products.length > alertProducts.length ? "\n\n+" + (pending.products.length - alertProducts.length) + " more products in the shop." : ""),
             footer: { text: "Availability at time of posting · check Raffle Shop for current stock" },
             timestamp: new Date().toISOString() }],
           components: [row({ type: 2, style: 5, label: "Shop now", emoji: { name: "🛍️" },

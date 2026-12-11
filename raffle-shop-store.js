@@ -173,6 +173,22 @@ export function applyRaffleCheckout(state, checkout, now = Date.now()) {
   return 1;
 }
 
+const targetCatalogTitles = new Map([
+  ["1012850570", ["30TH UPC DAY", "Pokémon Trading Card Game: 30th Celebration Ultra-Premium Collection- Day"]],
+  ["1013645543", ["UNOVA HEAVY HITTERS", "Pokémon Trading Card Game: Unova Heavy Hitters Premium Collection"]],
+  ["1012438500", ["One Piece Card Game: Vinsmoke", "One Piece Card Game: Vinsmoke Sanji/Charlotte Pudding - Illustration Box IB-09"]],
+  ["1012438501", ["One Piece Card Game - Shanks/B", "One Piece Card Game - Shanks/Benn.Beckman - Illustration Box IB-10"]]
+]);
+
+function publicProductDetails(product) {
+  if (product.retailer?.trim().toLowerCase() !== "target" || !/^\d{8,10}$/.test(product.sku)) return {};
+  const titles = targetCatalogTitles.get(product.sku);
+  return {
+    name: product.name === titles?.[0] ? titles[1] : product.name,
+    productUrl: product.productUrl || "https://www.target.com/p/-/A-" + product.sku
+  };
+}
+
 export function shopCatalog(state, now = Date.now()) {
   const categories = state.categories.filter(row => row.active);
   const inventory = listingInventory(state, now);
@@ -181,7 +197,7 @@ export function shopCatalog(state, now = Date.now()) {
     .map(product => {
       const { listingLimit, ...listing } = product;
       const { posted, depleted } = inventory.get(product.id);
-      return { ...listing, available: posted.length, stockTotal: posted.length + depleted.length, expiresAt: posted[0].expiresAt,
+      return { ...listing, ...publicProductDetails(product), available: posted.length, stockTotal: posted.length + depleted.length, expiresAt: posted[0].expiresAt,
         ...quoteRaffleProduct(product, 1, state.discounts, now) };
     });
   const saleIds = new Set(products.map(product => product.discountId));

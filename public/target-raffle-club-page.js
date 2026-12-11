@@ -48,13 +48,24 @@ function renderProducts() {
     const facts = node("dl");
     const price = node("dd", money(product.unitCents) + " each");
     if (product.regularUnitCents !== product.unitCents) price.append(" ", node("s", money(product.regularUnitCents)));
-    facts.append(node("div"), node("div"), node("div"), node("div"), node("div"));
+    const sku = node("dd");
+    if (product.productUrl) {
+      const skuLink = node("a", product.sku);
+      skuLink.href = product.productUrl;
+      skuLink.target = "_blank";
+      skuLink.rel = "noopener noreferrer";
+      sku.append(skuLink);
+    } else sku.textContent = product.sku;
     const values = [
       ["Price", price], ["Available", node("dd", product.available + "/" + (product.stockTotal ?? product.available))],
       ["Retailer", node("dd", product.retailer)], ["Raffle expires", node("dd", easternDate(product.expiresAt))],
-      ["Shipping", node("dd", product.shipping)]
+      ["Shipping", node("dd", product.shipping)], ["SKU", sku]
     ];
-    values.forEach(([title, value], index) => facts.children[index].append(node("dt", title), value));
+    for (const [title, value] of values) {
+      const fact = node("div");
+      fact.append(node("dt", title), value);
+      facts.append(fact);
+    }
     card.append(facts);
     if (customer) {
       const actions = node("div", undefined, "shop-actions");
