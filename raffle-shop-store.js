@@ -107,13 +107,13 @@ function listingInventory(state, now) {
     const remaining = limit ? Math.max(0, limit.quantity - (used.get(limit.id) || 0)) : null;
     const posted = remaining === null ? units : units.slice(0, remaining);
     const depleted = (unavailable.get(product.id) || []).filter(unit => !limit || unit.listingLimitId === limit.id);
-    return [product.id, { units, posted, remaining, depleted }];
+    return [product.id, { units, posted, remaining, depleted, withheld: Boolean(product.stockWithheld) }];
   }));
 }
 
 export function shopListingQuantities(state, now = Date.now()) {
-  return Object.fromEntries([...listingInventory(state, now)].map(([id, { units, posted, remaining }]) =>
-    [id, { ready: units.length, posted: posted.length, remaining }]));
+  return Object.fromEntries([...listingInventory(state, now)].map(([id, { units, posted, remaining, withheld }]) =>
+    [id, { ready: units.length, posted: withheld ? 0 : posted.length, remaining }]));
 }
 
 function queueRemovedStock(state, product, units) {
@@ -139,10 +139,19 @@ export function setShopListingQuantity(state, productId, quantity, now = Date.no
   const inventory = listingInventory(state, now).get(productId);
   const visible = new Set(inventory.posted.map(unit => unit.id));
   const removed = before.filter(unit => !visible.has(unit.id));
-  if (product.active && state.categories.some(category => category.id === product.categoryId && category.active)) {
+  if (!product.stockWithheld && product.active && state.categories.some(category => category.id === product.categoryId && category.active)) {
     queueRemovedStock(state, product, removed);
   }
-  return { ready: inventory.units.length, posted: inventory.posted.length, removed: removed.length };
+  return { ready: inventory.units.length, posted: inventory.withheld ? 0 : inventory.posted.length, removed: inventory.withheld ? 0 : removed.length };
+}
+
+export function setShopStockWithheld(state, sku, withheld, now = Date.now()) {
+  const product = state.products.find(row => row.sku === sku);
+  if (!product) throw new ShopError("Product not found.", 404);
+  if (withheld) product.stockWithheld = true;
+  else delete product.stockWithheld;
+  const posted = shopCatalog(state, now).products.find(row => row.id === product.id)?.available ?? 0;
+  return { posted };
 }
 
 export function removeShopAllocation(state, unit) {
@@ -213,7 +222,7 @@ export function shopCatalog(state, now = Date.now(), { includeSoldOut = false } 
   const products = state.products
     .filter(product => {
       const { posted, depleted } = inventory.get(product.id);
-      return product.active && (posted.length || includeSoldOut && depleted.length) &&
+      return product.active && !product.stockWithheld && (posted.length || includeSoldOut && depleted.length) &&
         categories.some(category => category.id === product.categoryId);
     })
     .map(product => {
@@ -237,6 +246,7 @@ export function saveShopSetting(state, table, input, id = randomUUID()) {
   const row = { id, name, active: input.active };
   if (table === "products") {
     if (current?.listingLimit) row.listingLimit = current.listingLimit;
+    if (current?.stockWithheld) row.stockWithheld = true;
     const sku = cleanText(input.sku, 64).toUpperCase();
     const retailer = cleanText(input.retailer, 60);
     const shipping = cleanText(input.shipping, 200);
