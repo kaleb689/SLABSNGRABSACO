@@ -138,9 +138,29 @@ export function identifyRaffleWin({ subject, sender, text, html, receivedAt }, p
     receivedAt, expiresAt: nextDayEasternExpiration(receivedAt) };
 }
 
-const checkoutSubject = /\b(?:order(?:\s+[\w’'-]+){0,3}\s+(?:confirmed|placed)|order confirmation|thanks? for (?:your order|shopping)|thank you for your (?:order|purchase)|purchase (?:confirmed|confirmation|complete(?:d)?)|checkout (?:successful|complete(?:d)?))\b/i;
+const checkoutSubject = /\b(?:order(?:\s+[\w’'-]+){0,3}\s+(?:confirmed|placed)|order confirmation|thanks? for (?:your (?:order|purchase)|shopping)|thank you for your (?:order|purchase)|purchase (?:confirmed|confirmation|complete(?:d)?)|checkout (?:successful|complete(?:d)?))\b/i;
 const simulatedCheckout = /\b(?:test (?:email|order|checkout|purchase)|sample (?:email|order|checkout|purchase)|not (?:a real|an actual) (?:order|checkout|purchase))\b/i;
 const failedCheckout = /\b(?:cancel(?:l?ed|lation)|payment failed|unconfirmed|not (?:been )?(?:confirmed|placed|completed|successful))\b/i;
+
+function checkoutProductTitle(value) {
+  return normalize(String(value).replace(/^\s*(?:\[image\s*:\s*|(?:product|item)(?: name)?\s*:\s*)/i, "")
+    .replace(/^(?:\s*https?:\/\/\S+\s*)+$/i, ""));
+}
+
+function checkoutLineItemTitles(body) {
+  const lines = body.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const titles = new Set();
+  let start = 0;
+  for (const [index, line] of lines.entries()) {
+    if (!/^(?:qty|quantity)\s*:?\s*\d+\b/i.test(line)) continue;
+    const preceding = lines.slice(Math.max(start, index - 12), index);
+    const title = preceding.filter(candidate => !/^https?:\/\/|^\[[^\]]*\]\(https?:|^\$|^\d+\s*(?:items?|each)\b/i.test(candidate))
+      .map(checkoutProductTitle).filter(Boolean).at(-1);
+    if (title) titles.add(title);
+    start = index + 1;
+  }
+  return titles;
+}
 
 export function identifyRaffleCheckout({ subject, sender, text, html, recipientEmail, messageId, receivedAt }, products) {
   const retailer = retailerForSender(sender);
@@ -150,21 +170,35 @@ export function identifyRaffleCheckout({ subject, sender, text, html, recipientE
       /^(?:fw[d]?|re)\s*:/i.test(header) || failedCheckout.test(header) || simulatedCheckout.test(header + " " + body)) return null;
 
   const skuKey = value => String(value || "").toUpperCase();
-  const links = retailer === "Target" ? targetProductLinks(html) : new Map();
+  const recommendations = /\b(?:up next,? just for you|recommended for you|you (?:may|might) also like|you may be interested in)\b/i;
+  const orderText = body.split(recommendations, 1)[0];
+  const orderHtml = String(html || "").split(recommendations, 1)[0];
+  const links = retailer === "Target" ? targetProductLinks(orderHtml) : new Map();
   const explicitSkus = new Set(Array.from(
-    body.matchAll(/\b(?:SKU|TCIN|item number)\s*[:#]\s*([a-z0-9][a-z0-9._-]{2,63})\b/gi),
+    orderText.matchAll(/\b(?:SKU|TCIN|item number)\s*[:#]\s*([a-z0-9][a-z0-9._-]{2,63})\b/gi),
     match => skuKey(match[1])));
   const linkedSkus = new Set(links.keys());
-  for (const url of retailer === "Target" ? body.match(/https:\/\/[^\s<>"']+/gi) || [] : []) {
+  for (const url of retailer === "Target" ? orderText.match(/https:\/\/[^\s<>"']+/gi) || [] : []) {
     const sku = targetProductSkuFromHref(url.replace(/[).,\]]+$/, ""));
     if (sku) linkedSkus.add(sku);
   }
-  const itemNames = new Set(body.split(/\r?\n/).map(line => normalize(line.replace(/^\s*(?:product|item)(?: name)?\s*:\s*/i, ""))));
+  const retailerProducts = products.filter(product => normalize(product.retailer) === normalize(retailer));
+  const itemIds = new Set();
+  for (const title of checkoutLineItemTitles(orderText)) {
+    const exact = retailerProducts.filter(product => checkoutProductTitle(product.name) === title);
+    const candidates = exact.length ? exact : retailerProducts.filter(product => {
+      const name = checkoutProductTitle(product.name);
+      // A distinctive catalog title may end mid-word if the owner shortened it.
+      return name.length >= 16 && name.split(" ").length >= 4 && title.startsWith(name);
+    });
+    if (candidates.length === 1) itemIds.add(candidates[0].id);
+  }
+  const itemNames = new Set(orderText.split(/\r?\n/).map(checkoutProductTitle));
   const orderNumber = (header + "\n" + body).match(
     /\border\s*(?:(?:number|id)\s*[:#]?|#)\s*([\w-]{5,64})\b/i
   )?.[1]?.toUpperCase();
-  return products.filter(product => {
-    if (normalize(product.retailer) !== normalize(retailer)) return false;
+  return retailerProducts.filter(product => {
+    if (itemIds.has(product.id)) return true;
     if (explicitSkus.size) return explicitSkus.has(skuKey(product.sku));
     if (linkedSkus.size === 1 && linkedSkus.has(skuKey(product.sku))) return true;
     const name = normalize(product.name);
@@ -343,8 +377,12 @@ export function createLinkedWinScanner({ store, getSources, authenticate = authe
                 diagnostics.notSelection++;
                 const evidence = { sender, subject, recipientEmail, receivedAt, messageId: message.envelope?.messageId, parsed };
                 const orders = identifyRaffleCheckout({ ...evidence, text: parsed.text, html: parsed.html }, products);
-                if (orders?.length && await authenticate(message.source, { ...evidence, retailer: orders[0].retailer })) {
-                  checkouts.push(...orders.map(order => ({ ...order, receivedAt: parsed.date.getTime() })));
+                if (orders?.length) {
+                  diagnostics.checkoutMatches++;
+                  if (await authenticate(message.source, { ...evidence, retailer: orders[0].retailer })) {
+                    diagnostics.authenticatedCheckouts++;
+                    checkouts.push(...orders.map(order => ({ ...order, receivedAt: parsed.date.getTime() })));
+                  }
                 }
                 continue;
               }
@@ -396,7 +434,7 @@ export function createLinkedWinScanner({ store, getSources, authenticate = authe
     const result = { mailboxes: sources.length, scanned: 0, wins: 0, updated: 0, autoStocked: 0, checkedOut: 0, failures: {},
       failedInboxes: [], scannedAt: null,
       diagnostics: { examined: 0, oversized: 0, parseErrors: 0, notSelection: 0, selectionNotices: 0, possibleNotices: 0, partialInboxes: 0,
-        reconnects: 0, recoveredInboxes: 0, failureStages: {} } };
+        reconnects: 0, recoveredInboxes: 0, checkoutMatches: 0, authenticatedCheckouts: 0, failureStages: {} } };
     progress = { completed: 0, total: sources.length };
     let cursor = 0;
     const checkouts = [];

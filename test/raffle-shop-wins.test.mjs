@@ -395,3 +395,35 @@ test("the linked inbox scanner reduces 10/10 stock to 9/10 after a matching sign
   assert.equal(state.removalNotices.at(-1).removed[0].email, postedWin.recipientEmail);
   assert.equal(ratio(), "9/10");
 });
+
+test("checkout line items match shortened catalog names across products and exclude recommendations", () => {
+  const products = [
+    { ...product, id: "vinsmoke", sku: "1012438500", name: "One Piece Card Game: Vinsmoke" },
+    { ...product, id: "shanks", sku: "1012438501", name: "One Piece Card Game - Shanks/B" },
+    { ...product, id: "unova", sku: "1013645543", name: "Pokémon Trading Card Game: Unova" }
+  ];
+  const email = {
+    ...message,
+    subject: "Your Target order is confirmed - Order #123456789",
+    recipientEmail: "winner@example.test",
+    messageId: "<target-confirmation@target.com>",
+    text: [
+      "One Piece Card Game: Vinsmoke Family Starter Deck",
+      "https://www.target.com/p/-/A-1012438500",
+      "Qty: 1",
+      "$14.99 / ea",
+      "[image: Pokémon Trading Card Game: Unova Heavy Hitters Premium Collection]",
+      "Quantity: 1",
+      "$39.99 each",
+      "Up next, just for you:",
+      "One Piece Card Game - Shanks/Buggy Starter Deck",
+      "TCIN: 1012438501"
+    ].join("\n"),
+    html: '<a href="https://www.target.com/p/-/A-1012438500">Vinsmoke</a><h3>Up next, just for you:</h3>' +
+      '<a href="https://www.target.com/p/-/A-1012438501">Shanks</a>'
+  };
+  assert.deepEqual(identifyRaffleCheckout(email, products).map(item => item.productId), ["vinsmoke", "unova"]);
+  assert.deepEqual(identifyRaffleCheckout({
+    ...email, text: "One Piece Card Game - Shanks/Buggy Starter Deck\nQty: 1\n$14.99 each", html: ""
+  }, products).map(item => item.productId), ["shanks"]);
+});
