@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { shopCatalog, snowflake, setShopListingQuantity, rafflePointsEarned, ShopError } from "./raffle-shop-store.js";
+import { shopCatalog, snowflake, setShopListingQuantity, setShopStockWithheld, rafflePointsEarned, ShopError } from "./raffle-shop-store.js";
 import { christmasActive } from "./christmas-branding.js";
 import { raffleTrackingForAccount } from "./raffle-item-tracking.js";
 import { paidWinPhrases } from "./raffle-shop-fulfillment.js";
@@ -330,8 +330,9 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
     if (!permissionMatches(checked)) throw new Error("Could not verify private raffle controls permissions.");
     await savePanel(api, channel.id, "controlsPanel", "raffle-controls-panel", {
       embeds: [{ title: festive ? "🎄 Raffle Shop controls" : "Raffle Shop controls", color: festive ? 0x18794e : 0x5865f2,
-        description: "Set how many units are listed for a SKU. Use 0 to pause sales or ALL to list all eligible units." }],
+        description: "Set the listed quantity for a SKU, or withhold the item from the store. Reopening restores the remaining eligible stock within its quantity limit." }],
       components: [row(button("Set shop quantity", "owner-quantity", 1),
+        button("Withhold stock", "owner-withhold"), button("Reopen stock", "owner-reopen", 3),
         { type: 2, style: 5, label: "Open Raffle Shop Admin", url: baseUrl + "/raffle-shop-admin.html" })],
       allowed_mentions: allowedMentions
     });
@@ -379,6 +380,26 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
           content = enabled ? "Raffle stock alerts are off." : "Raffle stock alerts are on.";
         } catch (error) { content = "Could not change your alert preference. Please try again."; }
         return await discord.api("/webhooks/" + discord.appId + "/" + d.token + "/messages/@original", "PATCH", { content, allowed_mentions: allowedMentions });
+      }
+      if (["owner-withhold", "owner-reopen", "owner-withhold-submit", "owner-reopen-submit"].includes(action)) {
+        if (userId !== discord.ownerId || d.channel_id !== discord.controlsChannelId) {
+          return await reply("Only the Discord server owner can change stock visibility in the private raffle controls.");
+        }
+        const withheld = action.startsWith("owner-withhold");
+        if (!action.endsWith("-submit")) {
+          return await modal(withheld ? "Withhold stock" : "Reopen stock", action + "-submit", "Product SKU", 64);
+        }
+        const inputs = (d.data.components || []).flatMap(component => component.components || [component.component]);
+        const sku = String(inputs.find(input => input?.custom_id === "value")?.value || "").trim().toUpperCase();
+        try {
+          const { posted } = await store.change(state => setShopStockWithheld(state, sku, withheld));
+          void publishStockAlerts();
+          return await reply("SKU " + safe(sku) + (withheld
+            ? " is withheld from the store." : " reopened · " + posted + " units posted."));
+        } catch (error) {
+          if (error instanceof ShopError) return await reply(error.message);
+          throw error;
+        }
       }
       if (action === "owner-quantity" || action === "owner-quantity-submit") {
         if (userId !== discord.ownerId) return await reply("Only the Discord server owner can change shop quantities.");

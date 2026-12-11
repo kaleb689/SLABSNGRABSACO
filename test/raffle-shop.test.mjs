@@ -353,9 +353,25 @@ test("posted quantities cap purchases and notify only the owner of each removed 
   const reservation = await customer("buyer", "/checkout", "POST", { requestId: "capped-one", totalCents: 500 });
   assert.equal(reservation.status, 200);
   assert.equal((await http("raffle-shop/catalog")).data.products[0].available, 2);
+  const visibility = (user, action) => service.discord.handle({
+    guild_id: guildId, channel_id: controls, member: { user: { id: user } }, id: "test", token: "token",
+    data: { custom_id: "raffleshop:owner-" + action + "-submit",
+      components: [{ components: [{ custom_id: "value", value: product.sku }] }] }
+  });
+  await visibility(accounts[0].discordUserId, "withhold");
+  assert.match(callbacks.at(-1).data.content, /Only the Discord server owner/);
+  await visibility(ownerId, "withhold");
+  assert.deepEqual((await http("raffle-shop/catalog")).data.products, []);
+  assert.deepEqual(shopCatalog(await store.read(), Date.now(), { includeSoldOut: true }).products, []);
+  await admin("/inventory", "POST", { sku: product.sku, quantity: 1 });
+  assert.deepEqual((await http("raffle-shop/catalog")).data.products, []);
+  assert.equal((await customer("other", "/cart", "PUT", { productId: product.id, quantity: 1 })).status, 409);
+  await visibility(ownerId, "reopen");
+  assert.match(callbacks.at(-1).data.content, /2 units posted/);
+  assert.equal((await http("raffle-shop/catalog")).data.products[0].available, 2);
   assert.equal((await customer("buyer", "/orders/" + reservation.data.id + "/reconcile", "POST", { cancel: true })).status, 200);
   assert.equal((await http("raffle-shop/catalog")).data.products[0].available, 3);
-  assert.equal((await admin("/inventory/" + product.id + "/listing-quantity", "PUT", { quantity: null })).data.posted, 10);
+  assert.equal((await admin("/inventory/" + product.id + "/listing-quantity", "PUT", { quantity: null })).data.posted, 11);
   await admin("/inventory/" + (await store.read()).allocations.find(unit => unit.sourceId === "draw-0").id, "PATCH", { status: "removed" });
   for (let i = 0; i < 30 && (await store.read()).removalNotices?.length; i++) await new Promise(resolve => setTimeout(resolve, 5));
   assert.match(messages.at(-1), /win0@example\.test/);
