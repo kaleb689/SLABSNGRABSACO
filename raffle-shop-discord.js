@@ -15,22 +15,39 @@ const price = product => money(product.unitCents) + " each" +
   (product.unitCents < product.regularUnitCents ? " ~~" + money(product.regularUnitCents) + "~~" : "");
 
 export function discordShopCatalog(catalog, view, festive = christmasActive()) {
+  const categoryNames = new Map(catalog.categories.map(category => [category.id, category.name]));
+  const categoryOrder = new Map(catalog.categories.map((category, index) => [category.id, index]));
+  if (view.categoryId && !categoryNames.has(view.categoryId)) {
+    view.categoryId = null;
+    view.page = 0;
+  }
   const matches = catalog.products.filter(product =>
     (!view.categoryId || product.categoryId === view.categoryId) &&
-    (!view.search || (product.name + " " + product.sku).toLowerCase().includes(view.search.toLowerCase())));
+    (!view.search || (product.name + " " + product.sku).toLowerCase().includes(view.search.toLowerCase())))
+    .sort((left, right) => categoryOrder.get(left.categoryId) - categoryOrder.get(right.categoryId));
   const pages = Math.max(1, Math.ceil(matches.length / 4));
   view.page = Math.max(0, Math.min(pages - 1, view.page));
   const visible = matches.slice(view.page * 4, view.page * 4 + 4);
   const count = matches.reduce((total, product) => total + product.available, 0);
   const sale = catalog.discounts.slice(0, 2).map(discount =>
     "🏷️ **" + safe(discount.name) + "**" + (discount.endsAt ? " · ends " + timestamp(discount.endsAt) : ""));
-  const filters = [catalog.categories.find(category => category.id === view.categoryId)?.name, view.search].filter(Boolean);
+  const filters = [categoryNames.get(view.categoryId), view.search].filter(Boolean);
+  const sections = [];
+  for (const product of visible) {
+    const previous = sections.at(-1);
+    const section = previous?.id === product.categoryId ? previous : {
+      id: product.categoryId,
+      lines: ["**" + safe(categoryNames.get(product.categoryId)) + "**"]
+    };
+    if (section !== previous) sections.push(section);
+    section.lines.push("• **" + product.available + "×** " + safe(product.name.slice(0, 80)) +
+      " · " + price(product) + " · expires " + timestamp(product.expiresAt));
+  }
   const descriptions = [
     (filters.length ? filters.map(safe).join(" / ") : "Showing everything for sale") +
       " · **" + matches.length + " products, " + count + " items** · page " + (view.page + 1) + " of " + pages,
     ...sale,
-    ...visible.map(product => "• **" + product.available + "×** " + safe(product.name.slice(0, 80)) +
-      " · " + price(product) + " · expires " + timestamp(product.expiresAt))
+    ...sections.map(section => section.lines.join("\n"))
   ];
   if (!visible.length) descriptions.push("No products available.");
   const embeds = [{ title: festive ? "🎄 Christmas Raffle Shop" : "Store", description: descriptions.join("\n\n"), color: festive ? 0x18794e : 0x5865f2 },
@@ -54,7 +71,8 @@ export function discordShopCatalog(catalog, view, festive = christmasActive()) {
         (product.regularUnitCents > product.unitCents ? " (" +
           Math.round(100 * (1 - product.unitCents / product.regularUnitCents)) + "% off)" : "")).slice(0, 100)
     })) }));
-  const categoryPage = Math.min(view.categoryPage, Math.max(0, Math.ceil(catalog.categories.length / 24) - 1));
+  view.categoryPage = Math.min(view.categoryPage, Math.max(0, Math.ceil(catalog.categories.length / 24) - 1));
+  const categoryPage = view.categoryPage;
   if (catalog.categories.length) components.push(row({ type: 3, custom_id: "raffleshop:category:" + view.id,
     placeholder: "Filter by category", options: [
       { label: "All categories", value: "all", default: !view.categoryId },
@@ -401,7 +419,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
         view.categoryId = catalog.categories.find(category => category.id === selected)?.id || null;
         view.page = 0;
       }
-      if (action === "categories") view.categoryPage = (view.categoryPage + 1) % Math.ceil(catalog.categories.length / 24);
+      if (action === "categories") view.categoryPage = (view.categoryPage + 1) % Math.max(1, Math.ceil(catalog.categories.length / 24));
       if (action === "searched" || action === "clear") {
         view.search = action === "searched" ? value.trim().slice(0, 80) : "";
         if (action === "clear") view.categoryId = null;

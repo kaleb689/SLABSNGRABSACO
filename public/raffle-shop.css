@@ -20,3 +20,15 @@
 .shop a:focus-visible, .shop button:focus-visible, .shop input:focus-visible, .shop select:focus-visible { outline: 3px solid #a6abff; outline-offset: 3px; }
 .shop [role=status]:empty { display: none; }
 .shop-progress { border-color: #67e6e7; }
+
+.shop-category { display: grid; gap: 12px; }
+.shop-category + .shop-category { margin-top: 25px; }
+.shop-category-heading {
+  margin: 0;
+  padding: 10px 12px;
+  border-left: 4px solid #85c7ff;
+  background: #152a42;
+  color: #d6edff;
+  font: 800 clamp(20px, 4vw, 28px)/1.25 system-ui, sans-serif;
+  letter-spacing: .045em;
+}

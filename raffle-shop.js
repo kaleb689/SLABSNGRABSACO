@@ -204,6 +204,16 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
       await store.change(state => {
         const expired = state.allocations.filter(row => row.status === "available" && Date.parse(row.expiresAt) <= now);
         for (const row of expired) row.status = "expired";
+        if (!state.vinsmokeCategoryFixed) {
+          const product = state.products.find(row => row.sku === "1012438500" && row.retailer.toLowerCase() === "target");
+          const category = state.categories.find(row => row.active && row.name.trim().toLowerCase() === "one piece");
+          const current = state.categories.find(row => row.id === product?.categoryId);
+          if (product && category && current?.name.trim().toLowerCase() === "30th upc day") {
+            product.categoryId = category.id;
+            state.vinsmokeCategoryFixed = true;
+            return true;
+          }
+        }
         if (expired.length) return true;
       });
       const { orders } = await store.read();

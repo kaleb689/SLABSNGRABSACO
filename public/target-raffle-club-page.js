@@ -26,7 +26,8 @@ function renderProducts() {
     (!search || (product.name + " " + product.sku).toLowerCase().includes(search)));
   $("sale").hidden = !catalog.discounts.length;
   $("sale").textContent = catalog.discounts.map(sale => sale.name + (sale.endsAt ? " · ends " + easternDate(sale.endsAt) : "")).join(" · ");
-  $("products").replaceChildren(...products.map(product => {
+  const cards = new Map();
+  for (const product of products) {
     const card = node("article", undefined, "queue-item shop-card");
     if (product.imageUrl) {
       const image = node("img");
@@ -72,9 +73,15 @@ function renderProducts() {
       })));
       card.append(actions);
     }
-    return card;
-  }));
-  if (!products.length) $("products").append(node("p", "No products available."));
+    if (!cards.has(product.categoryId)) cards.set(product.categoryId, []);
+    cards.get(product.categoryId).push(card);
+  }
+  const sections = catalog.categories.filter(category => cards.has(category.id)).map(category => {
+    const section = node("section", undefined, "shop-category");
+    section.append(node("h2", category.name, "shop-category-heading"), ...cards.get(category.id));
+    return section;
+  });
+  $("products").replaceChildren(...(sections.length ? sections : [node("p", "No products available.")]));
 }
 
 function renderCart() {
@@ -120,8 +127,13 @@ function renderOrders() {
   if (!$("order-items").children.length) $("order-items").append(node("p", "No shop orders to display."));
 }
 
-async function load() {
+function renderCategories() {
   const currentCategory = $("category").value;
+  $("category").replaceChildren(new Option("All categories", ""), ...catalog.categories.map(row => new Option(row.name, row.id)));
+  $("category").value = catalog.categories.some(row => row.id === currentCategory) ? currentCategory : "";
+}
+
+async function load() {
   const [products, account] = await Promise.all([
     request("/api/raffle-shop/catalog"),
     request(api).catch(error => {
@@ -133,8 +145,7 @@ async function load() {
   if (catalog.discordUrl) $("discord").href = catalog.discordUrl;
   customer = account;
   $("access").hidden = Boolean(customer);
-  $("category").replaceChildren(new Option("All categories", ""), ...catalog.categories.map(row => new Option(row.name, row.id)));
-  $("category").value = catalog.categories.some(row => row.id === currentCategory) ? currentCategory : "";
+  renderCategories();
   renderProducts();
   renderCart();
   renderOrders();
@@ -205,6 +216,7 @@ setInterval(async () => {
     if (sending || current !== catalog || $("products").contains(document.activeElement) ||
         JSON.stringify(next) === JSON.stringify(current)) return;
     catalog = next;
+    renderCategories();
     if (customer) {
       for (const line of customer.cart.lines) {
         line.available = catalog.products.find(product => product.id === line.productId)?.available ?? 0;
