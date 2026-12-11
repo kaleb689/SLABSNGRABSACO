@@ -45,3 +45,17 @@
 .shop dialog::backdrop { background: rgb(2 8 18 / 78%); }
 .shop dialog h2 { margin-top: 0; }
 .shop dialog li { margin-bottom: 8px; }
+
+.shop-cart-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; }
+.shop-cart-line strong { overflow-wrap: anywhere; }
+.shop-cart-line p { margin: 6px 0 0; }
+.shop-cart-line label { display: grid; gap: 4px; }
+.shop-cart-line input[type=number] { width: 72px; }
+.shop-cart-line button, .shop-cart-line input { min-height: 44px; }
+.shop-raffle-tracking { border-top: 1px solid #4b6682; margin-top: 12px; padding-top: 12px; }
+@media (max-width: 600px) {
+  .shop-cart-line { grid-template-columns: minmax(0, 1fr); }
+  .shop-cart-line .shop-actions { gap: 8px; }
+  .shop-cart-line input[type=number] { width: 64px; }
+  .shop-cart-line button { flex: 1; }
+}

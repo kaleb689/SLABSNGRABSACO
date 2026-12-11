@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { shopCatalog, snowflake, setShopListingQuantity, rafflePointsEarned, ShopError } from "./raffle-shop-store.js";
 import { christmasActive } from "./christmas-branding.js";
+import { raffleTrackingForAccount } from "./raffle-item-tracking.js";
 import { paidWinPhrases } from "./raffle-shop-fulfillment.js";
 
 const money = cents => "$" + (cents / 100).toFixed(2);
@@ -219,7 +220,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
       const context = discord;
       const festive = christmasActive();
       const pending = await store.change(state => {
-        const products = shopCatalog(state).products.map(product => ({
+        const products = shopCatalog(state, Date.now(), { includeSoldOut: true }).products.map(product => ({
           id: product.id, name: product.name, available: product.available, stockTotal: product.stockTotal,
           unitCents: product.unitCents, expiresAt: product.expiresAt, checkoutLimit: product.checkoutLimit
         })).sort((a,b) => a.id.localeCompare(b.id));
@@ -238,7 +239,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
         const total = pending.products.reduce((sum, item) => sum + item.available, 0);
         const alertProducts = pending.products.slice(0, 10);
         const details = alertProducts.map(product =>
-          "**" + product.available + "/" + (product.stockTotal ?? product.available) + " available** · " + safe(product.name) + " — **" + money(product.unitCents) +
+          "**" + product.available + "/" + (product.stockTotal ?? product.available) + (product.available ? " available" : " sold out") + "** · " + safe(product.name) + " — **" + money(product.unitCents) +
           "** · retailer checkout limit " + product.checkoutLimit + "\nExpires " + timestamp(product.expiresAt)).join("\n\n");
         const ping = !pending.initial;
         const sent = await context.api("/channels/" + context.stockChannelId + "/messages", "POST", {
@@ -619,6 +620,32 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
     }
   }
 
+  async function refreshTracking(order, state) {
+    if (!discord || !snowflake(order.discordMessageId)) return;
+    const tracking = raffleTrackingForAccount(state, order.accountId)
+      .filter(item => item.shopOrderId === order.id && item.status !== "pending_verification" && item.orderNumber);
+    if (!tracking.length) return;
+    const description = tracking.slice(0, 8).map(item => "• " + safe(item.name) + " · " +
+      item.status.replaceAll("_", " ") + (item.trackingUrl ? " · [Track package](<" + item.trackingUrl + ">)" : "")).join("\n");
+    const digest = createHash("sha256").update(description).digest("hex");
+    if (order.raffleTrackingFingerprint === digest) return;
+    const account = await findAccount(order.discordUserId);
+    if (!account || String(account.id) !== order.accountId) return;
+    const dm = await discord.api("/users/@me/channels", "POST", { recipient_id: order.discordUserId });
+    await discord.api("/channels/" + dm.id + "/messages/" + order.discordMessageId, "PATCH", {
+      embeds: [{ title: "Your raffle item tracking", description, color: 0x5865f2 }],
+      components: [row({ type: 2, style: 5, label: "Open app tracking", url: baseUrl + "/?appTab=tracking#my-profile" },
+        { type: 2, style: 5, label: "View order & tracking", url: shopUrl + "?checkout=&order=" + order.id + "#orders" })],
+      allowed_mentions: allowedMentions
+    });
+    await store.change(latest => {
+      const current = latest.orders.find(item => item.id === order.id);
+      if (!current) return;
+      current.raffleTrackingFingerprint = digest;
+      return true;
+    });
+  }
+
   async function fulfill(order) {
     if (!discord || order.discordDeliveredAt || dmInFlight.has(order.id)) return;
     dmInFlight.add(order.id);
@@ -650,7 +677,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
       const sent = await discord.api("/channels/" + dm.id + "/messages", "POST", {
         content: prefix + summary.join("\n") + "\n**Paid: " + money(order.totalCents) + "**\n**AWARDED " +
           rafflePointsEarned(order) + (rafflePointsEarned(order) === 1 ? " POINT!**" : " POINTS!**"),
-        components: [row({ type: 2, style: 5, label: "View order", url: shopUrl + "?order=" + order.id + "#orders" })],
+        components: [row({ type: 2, style: 5, label: "View order & tracking", url: shopUrl + "?checkout=&order=" + order.id + "#orders" })],
         allowed_mentions: allowedMentions, nonce: order.id.replaceAll("-", "").slice(0, 24), enforce_nonce: true
       });
       await store.change(state => {
@@ -664,5 +691,5 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
       dmInFlight.delete(order.id);
     }
   }
-  return { provision, provisionControls, handle, fulfill, assignVerifiedRole, notifyOwnerPaid, publishCheckout, notifyRemovedStock, configureStockAlerts, publishStockAlerts, status };
+  return { provision, provisionControls, handle, fulfill, assignVerifiedRole, notifyOwnerPaid, publishCheckout, refreshTracking, notifyRemovedStock, configureStockAlerts, publishStockAlerts, status };
 }

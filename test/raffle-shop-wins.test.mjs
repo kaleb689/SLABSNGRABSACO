@@ -453,3 +453,49 @@ test("Target's order-number colon and wrapped item title preserve the purchased 
   assert.equal(applyRaffleCheckout(state, checkout, mail.receivedAt), 0);
   assert.ok(state.allocations.filter(unit => unit.sourceId === "other").every(unit => unit.status === "available"));
 });
+
+test("raffle tracking only binds the buyer's exact paid item, verified order number and shipment", async () => {
+  const { claimRaffleTracking, raffleTrackingForAccount, applyRaffleTrackingEvidence } = await import("../raffle-item-tracking.js");
+  const earlier = Date.now() - 10000;
+  const state = {
+    orders: [{ id: "paid-a", accountId: "buyer", status: "paid", paidAt: earlier,
+      lines: [{ productId: "one", sku: "1012438500", name: "One Piece Box", allocationIds: ["unit"] }] }],
+    allocations: [{ id: "unit", orderId: "paid-a", productId: "one", status: "sold", source: "linked-imap", sourceId: "win" }],
+    wins: [{ id: "win", recipientEmail: "winner@example.test", retailer: "Target" }]
+  };
+  assert.throws(() => claimRaffleTracking(state, "other", "unit", "123456789"), /not found/);
+  claimRaffleTracking(state, "buyer", "unit", "123456789");
+  const receipt = { orderNumber: "123456789", recipientEmail: "winner@example.test", retailer: "Target",
+    productId: "one", quantity: 1, receivedAt: earlier + 1000 };
+  const shipment = { ...receipt, status: "shipped", trackingUrl: "https://www.ups.com/track", receivedAt: earlier + 2000 };
+  for (const unrelated of [
+    { ...receipt, orderNumber: "987654321" }, { ...receipt, productId: "another" },
+    { ...receipt, recipientEmail: "someone@example.test" }, { ...receipt, receivedAt: earlier - 1000 },
+    shipment
+  ]) assert.equal(applyRaffleTrackingEvidence(state, [unrelated]), 0);
+  assert.equal(applyRaffleTrackingEvidence(state, [receipt, shipment]), 2);
+  const [item] = raffleTrackingForAccount(state, "buyer");
+  assert.equal(item.status, "shipped");
+  assert.equal(item.trackingUrl, shipment.trackingUrl);
+  assert.equal(item.recipientEmail, undefined);
+  assert.deepEqual(raffleTrackingForAccount(state, "other"), []);
+  assert.equal(applyRaffleTrackingEvidence(state, [receipt, shipment]), 0);
+});
+
+test("raffle shipment parsing requires the exact packaged product and rejects multiple tracking numbers", async () => {
+  const { identifyRaffleShipment } = await import("../raffle-shop-wins.js");
+  const mail = { ...message, subject: "Your order shipped - Order #123456789",
+    recipientEmail: "winner@example.test", messageId: "<shipment@target.com>",
+    text: "Elite Trainer Box\nQty: 1\nUPS\nTracking number: 1Z1234567890123456" };
+  const [shipment] = identifyRaffleShipment(mail, [product]);
+  assert.equal(shipment.orderNumber, "123456789");
+  assert.equal(shipment.productId, product.id);
+  assert.equal(shipment.status, "shipped");
+  assert.match(shipment.trackingUrl, /ups\.com/);
+  assert.deepEqual(identifyRaffleShipment({
+    ...mail, text: mail.text + "\nTracking number: 1Z9999999999999999"
+  }, [product]), []);
+  assert.deepEqual(identifyRaffleShipment({
+    ...mail, text: mail.text.replace("Elite Trainer Box", "Unrelated product") + "\nhttps://www.target.com/p/-/A-94888888"
+  }, [product]), []);
+});

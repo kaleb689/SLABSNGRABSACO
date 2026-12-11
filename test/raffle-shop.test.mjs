@@ -587,3 +587,40 @@ test("a paid checkout posts one masked Discord card with each distinct product i
   assert.ok(!JSON.stringify(posts[0]).includes(account.discordUsername));
   assert.equal(posts[0].components[0].components.find(component => component.type === 12).items.length, 4);
 });
+
+test("a Discord checkout can remove a sold-out item without losing the remaining cart", async t => {
+  const { store, admin, customer, product, category, sessions } = await setup(t);
+  const second = (await admin("/catalog/products", "POST", { name: "Other box", sku: "1012850570",
+    retailer: "Target", categoryId: category.id, priceCents: 500, shipping: "Pre-order", active: true })).data;
+  await admin("/inventory", "POST", { sku: second.sku, quantity: 2 });
+  const checkout = "saved-discord-cart";
+  await store.change(state => {
+    state.allocations.find(unit => unit.productId === product.id).status = "removed";
+    const lines = [{ productId: product.id, quantity: 1 }, { productId: second.id, quantity: 2 }];
+    state.carts = { buyer: lines };
+    state.discordCheckouts = { buyer: { id: checkout, expiresAt: Date.now() + 60000, lines } };
+    return true;
+  });
+  const before = (await customer("buyer", "?checkout=" + checkout)).data.cart;
+  assert.equal(before.lines[0].available, 0);
+  assert.equal((await customer("other", "/cart", "PUT", { checkout, productId: product.id, quantity: 0 })).status, 409);
+  assert.equal((await customer("buyer", "/cart", "PUT", { checkout, productId: product.id, quantity: 0 })).status, 200);
+  const reduced = await customer("buyer", "/cart", "PUT", { checkout, productId: second.id, quantity: 1 });
+  assert.deepEqual(reduced.data.lines.map(line => [line.productId, line.quantity]), [[second.id, 1]]);
+  assert.equal((await customer("buyer", "/checkout", "POST", { checkout, cartVersion: before.cartVersion, totalCents: 500 })).status, 409);
+  assert.equal((await customer("buyer", "/checkout", "POST", { checkout, cartVersion: reduced.data.cartVersion, totalCents: 500 })).status, 200);
+  assert.equal([...sessions.values()][0].line_items[0].quantity, 1);
+});
+
+test("Discord stock keeps sold-out stock totals until expiry while the shop excludes it", async t => {
+  const { store, product } = await setup(t);
+  await store.change(state => {
+    state.allocations.find(unit => unit.productId === product.id).status = "sold";
+    return true;
+  });
+  const state = await store.read();
+  assert.deepEqual(shopCatalog(state).products, []);
+  const [listing] = shopCatalog(state, Date.now(), { includeSoldOut: true }).products;
+  assert.deepEqual([listing.available, listing.stockTotal], [0, 1]);
+  assert.deepEqual(shopCatalog(state, Date.parse(listing.expiresAt), { includeSoldOut: true }).products, []);
+});

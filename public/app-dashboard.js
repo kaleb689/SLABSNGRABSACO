@@ -30,6 +30,7 @@ if (appEnabled) {
   const dateLabel = value => value ? new Date(value).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : 'Pending';
   let view = ({ success: 'success', membership: 'profile', drops: 'drops', notifications: 'notifications', tracking: 'tracking', messages: 'messages' })[new URLSearchParams(location.search).get('appTab')] || 'home';
   let days = 30, status = 'all', query = '', orders = [], cancelledOrders = [], reviewHoldOrders = [], busy = false, queued = false, error = '', accountId = null;
+  let raffleTracking = [];
   let profileTab = 'membership', stream = null, streamAccountId = null;
   let calendarOpen = false, calendarError = '', customRange = null;
   let calendarDraft = {from:'',to:''};
@@ -370,7 +371,7 @@ if (appEnabled) {
     if (calendarOpen && document.activeElement?.matches?.('[data-app-date-from],[data-app-date-to]')) return;
     if (!state.customer) {
       root.hidden = true; document.body.classList.remove('app-signed-in');
-      orders = []; cancelledOrders = []; reviewHoldOrders = []; accountId = null;
+      orders = []; cancelledOrders = []; reviewHoldOrders = []; raffleTracking = []; accountId = null;
       snapshots.clear(); changes.clear(); stream?.close(); stream = null;
       closeTrackingSheet();
       const target = document.getElementById('sng-app-content');
@@ -429,8 +430,18 @@ if (appEnabled) {
     }
     if (view === 'tracking') {
       const trackable = [...records, ...holdsInPeriod(), ...cancelledInPeriod()];
+      const raffleRows = accountId === state.customer?.id ? raffleTracking.map(item => {
+        const label = stageLabels[item.status] || (item.status === "pending_verification" ? "Waiting for retailer confirmation" : "Enter retailer order number");
+        const orderUrl = "/target-raffle-club.html?checkout=&order=" + encodeURIComponent(item.shopOrderId) + "#orders";
+        return '<article class="sng-tracking-row"><div class="sng-row-main"><strong>' + e(item.name) +
+          '</strong><small>' + e(item.retailer) + ' · ' + e(label) + '</small><a href="' + e(orderUrl) + '">' +
+          (item.status === "pending_verification" || !item.orderNumber ? "Manage tracking" : "View raffle order") + '</a>' +
+          (item.trackingUrl ? ' · <a href="' + e(item.trackingUrl) + '" target="_blank" rel="noopener noreferrer">Track package</a>' : '') +
+          '</div></article>';
+      }).join("") : "";
       html = common + hero('IN TRANSIT', `${totals.transit} packages`, `${totals.awaiting} awaiting shipment · ${totals.delivered} delivered`, 'orange') +
-        `<label class="sng-search">Search retailer, product or tracking number<input id="sng-search" value="${e(query)}" placeholder="Search packages" type="search"></label><div class="sng-status-filters" role="group" aria-label="Shipping status">${['all', 'ordered', 'shipped', 'in_transit', 'out_for_delivery', 'delivered', 'review_hold', 'cancelled'].map(s => `<button type="button" data-app-status="${s}" aria-pressed="${s === status}">${s === 'all' ? 'All' : stageLabels[s]} <span>${s === 'all' ? trackable.length : trackable.filter(r => shippingStage(r) === s).length}</span></button>`).join('')}</div><div class="sng-section-title"><h2>Packages</h2><span>Live updates</span></div><div id="sng-search-results"></div>`;
+        `<label class="sng-search">Search retailer, product or tracking number<input id="sng-search" value="${e(query)}" placeholder="Search packages" type="search"></label><div class="sng-status-filters" role="group" aria-label="Shipping status">${['all', 'ordered', 'shipped', 'in_transit', 'out_for_delivery', 'delivered', 'review_hold', 'cancelled'].map(s => `<button type="button" data-app-status="${s}" aria-pressed="${s === status}">${s === 'all' ? 'All' : stageLabels[s]} <span>${s === 'all' ? trackable.length : trackable.filter(r => shippingStage(r) === s).length}</span></button>`).join('')}</div><div class="sng-section-title"><h2>Packages</h2><span>Live updates</span></div><div id="sng-search-results"></div>` +
+        (raffleRows ? '<div class="sng-section-title"><h2>Raffle items</h2></div>' + raffleRows : '');
     }
     if (view === 'products') html = common + `<div class="sng-segment-label">PRODUCTS SECURED</div>` + hero('PRODUCT VALUE', money(totals.spend), `${totals.items} items · ${products.length} products`, 'pink') +
       `<div class="sng-section-title"><h2>Metrics</h2></div><div class="sng-metrics">${metric('TOTAL QUANTITY', totals.items)}${metric('DELIVERED ORDERS', totals.delivered)}${metric('IN TRANSIT', totals.transit)}${metric('AWAITING SHIPMENT', totals.awaiting)}${metric('ORDER VALUE', money(totals.spend))}${metric('PRODUCTS', products.length)}</div><label class="sng-search">Search products<input id="sng-search" value="${e(query)}" placeholder="Search products" type="search"></label><div class="sng-section-title"><h2>Products <span>${products.length}</span></h2></div><div id="sng-search-results"></div>`;
@@ -648,7 +659,13 @@ if (appEnabled) {
         }
         const rangeKey = JSON.stringify([days, customRange]);
         const params = new URLSearchParams({appView:'1', ...requestedRange});
-        const response = await fetch(`/api/account/success?${params}`, { credentials: 'same-origin', cache: 'no-store' });
+        const [response, raffle] = await Promise.all([
+          fetch(`/api/account/success?${params}`, { credentials: 'same-origin', cache: 'no-store' }),
+          view === "tracking" ? fetch("/api/account/raffle-shop/tracking", { credentials: "same-origin", cache: "no-store" })
+            .then(result => result.ok ? result.json() : null).catch(() => null) : null
+        ]);
+        if (state.customer?.id === id && raffle) raffleTracking = raffle.items || [];
+        else if (state.customer?.id !== accountId) raffleTracking = [];
         const data = await readJson(response);
         if (!response.ok) throw new Error(data.error || 'Unable to refresh order data.');
         if (state.customer?.id !== id) return;

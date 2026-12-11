@@ -6,6 +6,7 @@ import {
 } from "./raffle-shop-store.js";
 import { sendBackgroundAdminPush } from "./admin-push.js";
 import { createShopDiscord } from "./raffle-shop-discord.js";
+import { claimRaffleTracking, raffleTrackingForAccount } from "./raffle-item-tracking.js";
 import { createShopMailbox } from "./raffle-shop-imap.js";
 import { createLinkedWinScanner, approveRaffleWin, autoStockVerifiedWins } from "./raffle-shop-wins.js";
 import { createPhraseCodec, importEmailPhrases, saveWinFulfillment } from "./raffle-shop-fulfillment.js";
@@ -59,22 +60,42 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
       return { ...line, name, unitCents: product?.unitCents ?? null, available: product?.available ?? 0, checkoutLimit: product?.checkoutLimit ?? null };
     });
     return { lines, totalCents: lines.reduce((total, line) => total + line.quantity * (line.unitCents ?? 0), 0),
+      cartVersion: createHash("sha256").update(JSON.stringify(lines.map(({ productId, quantity }) => [productId, quantity]))).digest("hex"),
       points: rafflePointBalance(state, accountId), pointTiers };
   }
-  async function updateCart(accountId, productId, quantity) {
+  async function updateCart(accountId, productId, quantity, checkoutId, discordUserId) {
     if (!shopId(productId) || !Number.isSafeInteger(quantity) || quantity < 0 || quantity > 100) {
       throw new ShopError("Choose a valid product and quantity.");
     }
     return store.change(state => {
-      const selected = (state.carts?.[String(accountId)] || []).filter(line => line.productId !== productId);
+      const saved = checkoutId === undefined ? null : savedCheckout(state, { id: accountId, discordUserId }, checkoutId);
+      if (checkoutId !== undefined && (!saved || state.orders.some(order =>
+        order.accountId === String(accountId) && order.requestId === checkoutId))) {
+        throw new ShopError("This checkout can no longer be edited. Open your cart again in Discord.", 409);
+      }
+      const guestKey = discordCartKey(discordUserId);
+      const key = saved && state.discordCheckouts?.[guestKey] === saved ? guestKey : String(accountId);
+      const current = state.carts?.[key] || [];
+      const source = saved?.lines ?? current;
+      const original = source.find(line => line.productId === productId);
+      if (saved && !original) throw new ShopError("This product isn't in your checkout.", 404);
+      const selected = source.filter(line => line.productId !== productId);
       if (quantity) {
         const product = shopCatalog(state).products.find(row => row.id === productId);
         if (!product || product.available < quantity) throw new ShopError("This quantity is no longer available.", 409);
         if (selected.length >= 20) throw new ShopError("Your cart can hold up to 20 products.");
         selected.push({ productId, quantity });
       }
-      state.carts = { ...state.carts, [String(accountId)]: selected };
-      return cartQuote(state, accountId);
+      if (saved) {
+        saved.lines = selected;
+        if (current.find(line => line.productId === productId)?.quantity === original.quantity) {
+          state.carts[key] = current.filter(line => line.productId !== productId)
+            .concat(quantity ? [{ productId, quantity }] : []);
+        }
+      } else {
+        state.carts = { ...state.carts, [key]: selected };
+      }
+      return cartQuote(state, accountId, checkoutId, discordUserId);
     });
   }
   const discord = createShopDiscord({ store, phraseCodec, baseUrl, findAccount, updateCart, getOrders,
@@ -265,12 +286,13 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
         }
         if (expired.length || expiredGuests.length) return true;
       });
-      const { orders } = await store.read();
-      for (const order of orders) {
+      const state = await store.read();
+      for (const order of state.orders) {
         try {
           if (order.status === "paid" && (order.checkoutFeedPending || !order.discordDeliveredAt || (order.totalCents > 0 && !order.verifiedRoleAssignedAt) ||
               (order.ownerPurchaseAlert &&
               (!order.ownerPurchaseAlert.push || !order.ownerPurchaseAlert.discord)))) await deliver(order);
+          if (order.status === "paid" && order.discordDeliveredAt) await discord.refreshTracking(order, state);
           if (["creating", "reserved"].includes(order.status) && order.stripeExpiresAt * 1000 <= now) {
             const settled = await reconcile(order.id, true);
             if (settled.status === "paid") await deliver(settled);
@@ -304,13 +326,25 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
     return { ...shopCatalog(await store.read()), discordUrl: status.ready
       ? "https://discord.com/channels/" + status.guildId + "/" + status.channelId : null };
   }));
+  app.get(customer + "/tracking", requireCustomer, route(async req => {
+    const account = await verifiedAccount(req);
+    return { items: raffleTrackingForAccount(await store.read(), account.id) };
+  }));
+  app.put(customer + "/tracking/:id", requireCustomer, route(async req => {
+    const account = await verifiedAccount(req);
+    const result = await store.change(state => claimRaffleTracking(state, account.id, req.params.id, req.body?.orderNumber));
+    void winScanner.sync().catch(error => console.error("Raffle tracking scan failed:", error.name));
+    return result;
+  }));
   app.get(customer, requireCustomer, route(async req => {
     const account = await verifiedAccount(req);
-    return { cart: cartQuote(await store.read(), account.id, req.query.checkout, account.discordUserId), orders: await getOrders(account.id) };
+    const state = await store.read();
+    return { cart: cartQuote(state, account.id, req.query.checkout, account.discordUserId),
+      orders: await getOrders(account.id), tracking: raffleTrackingForAccount(state, account.id) };
   }));
   app.put(customer + "/cart", requireCustomer, route(async req => {
     const account = await verifiedAccount(req);
-    return updateCart(account.id, req.body?.productId, req.body?.quantity);
+    return updateCart(account.id, req.body?.productId, req.body?.quantity, req.body?.checkout, account.discordUserId);
   }));
   app.post(customer + "/checkout", requireCustomer, route(async req => {
     const account = await verifiedAccount(req);
@@ -325,7 +359,8 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
       }
       if (points !== 0 && !pointTiers.includes(points)) throw new ShopError("Choose an available points discount.");
       const cart = cartQuote(state, account.id, checkoutId, account.discordUserId);
-      if (req.body?.totalCents !== raffleDiscountedTotal(cart.totalCents, points) || cart.lines.some(line => line.available < line.quantity)) {
+      if ((req.body?.cartVersion && req.body.cartVersion !== cart.cartVersion) ||
+          req.body?.totalCents !== raffleDiscountedTotal(cart.totalCents, points) || cart.lines.some(line => line.available < line.quantity)) {
         throw new ShopError("Inventory or pricing changed. Review your cart again.", 409);
       }
       const reserved = reserveShopOrder(state, account, cart.lines, requestId, Date.now(), points);

@@ -119,18 +119,49 @@ function renderCart() {
   const cart = customer?.cart;
   $("cart-items").replaceChildren();
   if (!cart?.lines.length) $("cart-items").append(node("p", customer ? "Your cart is empty." : (checkoutOnly ? "Create an account or sign in above to load your saved cart." : "Sign in with a linked Discord account to open your cart.")));
+  const open = customer?.orders.some(order => ["creating", "reserved"].includes(order.status));
   for (const line of cart?.lines || []) {
-    const entry = node("div", undefined, "queue-item shop-actions");
-    entry.append(node("span", line.quantity + "× " + line.name + " · " +
-      (line.quantity > line.available ? "Quantity unavailable" : money(line.quantity * line.unitCents))));
-    if (!checkoutOnly) entry.append(action("Remove", () => run(async () => {
-      customer.cart = await request(api + "/cart", "PUT", { productId: line.productId, quantity: 0 });
-      checkoutRequestId = undefined;
-      renderProducts();
-    })));
+    const entry = node("div", undefined, "queue-item shop-cart-line");
+    const details = node("div");
+    details.append(node("strong", line.name), node("p",
+      !line.available ? "Sold out. Remove this item to continue." : line.quantity > line.available
+        ? "Only " + line.available + " available. Reduce the quantity to continue."
+        : money(line.unitCents) + " each · " + money(line.quantity * line.unitCents)));
+    const controls = node("div", undefined, "shop-actions");
+    const edit = async quantity => {
+      const payload = { productId: line.productId, quantity, ...(checkoutLink ? { checkout: checkoutLink } : {}) };
+      try {
+        customer.cart = await request(api + "/cart", "PUT", payload);
+        checkoutRequestId = undefined;
+        if (!checkoutOnly) renderProducts();
+      } catch (error) {
+        if (error.status === 409) await load();
+        throw error;
+      }
+    };
+    if (line.available > 0) {
+      const label = node("label", "Quantity");
+      const input = node("input");
+      input.type = "number";
+      input.inputMode = "numeric";
+      input.min = "1";
+      input.max = String(Math.min(100, line.available));
+      input.value = String(Math.min(line.quantity, Number(input.max)));
+      input.disabled = Boolean(open);
+      label.append(input);
+      const save = action("Update", () => {
+        if (input.reportValidity()) void run(() => edit(input.valueAsNumber));
+      });
+      save.disabled = Boolean(open);
+      controls.append(label, save);
+    }
+    const remove = action("Remove", () => run(() => edit(0)));
+    remove.setAttribute("aria-label", "Remove " + line.name);
+    remove.disabled = Boolean(open);
+    controls.append(remove);
+    entry.append(details, controls);
     $("cart-items").append(entry);
   }
-  const open = customer?.orders.some(order => ["creating", "reserved"].includes(order.status));
   $("raffle-points").hidden = !cart;
   $("raffle-points").textContent = cart ? cart.points + " raffle points · Earn 1 point per item after payment." : "";
   const tiers = (cart?.pointTiers || []).filter(tier => tier <= cart.points && cart.totalCents > 0 &&
@@ -152,6 +183,34 @@ function renderOrders() {
     card.append(node("h3", order.id.slice(0, 8) + " · " + money(order.totalCents)),
       node("p", order.status + " · " + easternDate(order.createdAt)),
       node("p", order.lines.map(line => line.quantity + "× " + line.name).join(" · ")));
+    for (const item of (customer.tracking || []).filter(row => row.shopOrderId === order.id)) {
+      const detail = node("div", undefined, "shop-raffle-tracking");
+      detail.append(node("strong", item.name), node("p", item.status.replaceAll("_", " ") +
+        (item.orderNumber ? " · Order " + item.orderNumber : "")));
+      if (item.trackingUrl) detail.append(link("Track package", item.trackingUrl));
+      if (["awaiting_order_number", "pending_verification"].includes(item.status)) {
+        const form = node("form", undefined, "shop-form");
+        const label = node("label", "Retailer order number");
+        const input = node("input");
+        input.required = true;
+        input.minLength = 5;
+        input.maxLength = 64;
+        input.value = item.orderNumber || "";
+        label.append(input);
+        const save = node("button", "Link tracking");
+        save.type = "submit";
+        form.append(label, save);
+        form.addEventListener("submit", event => {
+          event.preventDefault();
+          void run(async () => {
+            await request(api + "/tracking/" + encodeURIComponent(item.id), "PUT", { orderNumber: input.value });
+            await load();
+          });
+        });
+        detail.append(form);
+      }
+      card.append(detail);
+    }
     if (order.pointsEarned) card.append(node("p", "AWARDED " + order.pointsEarned + (order.pointsEarned === 1 ? " POINT!" : " POINTS!")));
     if (order.pointsRedeemed && order.status !== "expired") card.append(node("p", order.pointsRedeemed + " points redeemed"));
     if (["creating", "reserved"].includes(order.status)) {
@@ -225,7 +284,7 @@ async function checkout() {
   try {
     const order = await request(api + "/checkout", "POST", {
       requestId: checkoutRequestId, totalCents: discountTotal(customer.cart.totalCents, redeemPoints),
-      points: redeemPoints,
+      points: redeemPoints, cartVersion: customer.cart.cartVersion,
       ...(checkoutLink ? { checkout: checkoutLink } : {})
     });
     if (order.checkoutUrl) location.assign(order.checkoutUrl);

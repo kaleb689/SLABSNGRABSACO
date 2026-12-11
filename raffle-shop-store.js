@@ -207,15 +207,21 @@ function publicProductDetails(product) {
   };
 }
 
-export function shopCatalog(state, now = Date.now()) {
+export function shopCatalog(state, now = Date.now(), { includeSoldOut = false } = {}) {
   const categories = state.categories.filter(row => row.active);
   const inventory = listingInventory(state, now);
   const products = state.products
-    .filter(product => product.active && inventory.get(product.id).posted.length && categories.some(c => c.id === product.categoryId))
+    .filter(product => {
+      const { posted, depleted } = inventory.get(product.id);
+      return product.active && (posted.length || includeSoldOut && depleted.length) &&
+        categories.some(category => category.id === product.categoryId);
+    })
     .map(product => {
       const { listingLimit, ...listing } = product;
       const { posted, depleted } = inventory.get(product.id);
-      return { ...listing, ...publicProductDetails(product), checkoutLimit: retailerCheckoutLimit(product), available: posted.length, stockTotal: posted.length + depleted.length, expiresAt: posted[0].expiresAt,
+      const expiresAt = posted[0]?.expiresAt || depleted.map(unit => unit.expiresAt).sort().at(-1);
+      return { ...listing, ...publicProductDetails(product), checkoutLimit: retailerCheckoutLimit(product),
+        available: posted.length, stockTotal: posted.length + depleted.length, expiresAt,
         ...quoteRaffleProduct(product, 1, state.discounts, now) };
     });
   const saleIds = new Set(products.map(product => product.discountId));
