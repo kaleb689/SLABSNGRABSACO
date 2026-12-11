@@ -435,7 +435,7 @@ if (appEnabled) {
         const orderUrl = "/target-raffle-club.html?checkout=&order=" + encodeURIComponent(item.shopOrderId) + "#orders";
         return '<article class="sng-tracking-row"><div class="sng-row-main"><strong>' + e(item.name) +
           '</strong><small>' + e(item.retailer) + ' · ' + e(label) + '</small><a href="' + e(orderUrl) + '">' +
-          (item.status === "pending_verification" || !item.orderNumber ? "Manage tracking" : "View raffle order") + '</a>' +
+          "View raffle order" + '</a>' +
           (item.trackingUrl ? ' · <a href="' + e(item.trackingUrl) + '" target="_blank" rel="noopener noreferrer">Track package</a>' : '') +
           '</div></article>';
       }).join("") : "";

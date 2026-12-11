@@ -499,3 +499,26 @@ test("raffle shipment parsing requires the exact packaged product and rejects mu
     ...mail, text: mail.text.replace("Elite Trainer Box", "Unrelated product") + "\nhttps://www.target.com/p/-/A-94888888"
   }, [product]), []);
 });
+
+test("automatic tracking links only one exact, in-window retailer receipt", async () => {
+  const { autoLinkRaffleTracking, applyRaffleTrackingEvidence } = await import("../raffle-item-tracking.js");
+  const paidAt = Date.now() - 30000;
+  const state = {
+    orders: [{ id:"paid", accountId:"buyer", status:"paid", paidAt, phraseDeliveredIds:["unit"],
+      lines:[{ productId:"sku-a", sku:"12345678", allocationIds:["unit"] }] }],
+    wins: [{ id:"win", retailer:"Target", recipientEmail:"winner@example.test",
+      expiresAt:new Date(paidAt + 60000).toISOString() }],
+    allocations: [{ id:"unit", productId:"sku-a", orderId:"paid", source:"linked-imap", sourceId:"win", status:"sold" }]
+  };
+  const receipt = { retailer:"Target", recipientEmail:"winner@example.test", productId:"sku-a",
+    orderNumber:"123456789", quantity:1, verifiedLineItem:true, receivedAt:paidAt + 1000 };
+  for (const unrelated of [{ ...receipt, receivedAt:paidAt - 1 }, { ...receipt, receivedAt:paidAt + 60000 },
+    { ...receipt, productId:"other" }, { ...receipt, recipientEmail:"other@example.test" }, { ...receipt, quantity:2 }]) {
+    assert.equal(autoLinkRaffleTracking(state, [unrelated]), 0);
+  }
+  assert.equal(autoLinkRaffleTracking(state, [receipt, { ...receipt, orderNumber:"999999999" }]), 0);
+  assert.equal(autoLinkRaffleTracking(state, [receipt, receipt]), 1);
+  assert.equal(applyRaffleTrackingEvidence(state, [receipt]), 1);
+  assert.equal(autoLinkRaffleTracking(state, [{ ...receipt, orderNumber:"999999999" }]), 0);
+  assert.equal(state.allocations[0].raffleTracking.orderNumber, "123456789");
+});

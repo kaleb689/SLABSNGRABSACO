@@ -4,6 +4,7 @@ import {
   createShopStore, shopCatalog, shopId, snowflake, saveShopSetting, importShopAllocation,
   reserveShopOrder, applyShopSession, emailAllocationMatches, winPhraseEnvelope, shopListingQuantities, setShopListingQuantity, removeShopAllocation, publicShopOrder, retailerCheckoutLimit, rafflePointBalance, rafflePointsEarned, raffleDiscountedTotal, stripeRaffleItems, pointTiers, ShopError, purchaseType
 } from "./raffle-shop-store.js";
+import { raffleReceipt } from "./raffle-order-receipts.js";
 import { sendBackgroundAdminPush } from "./admin-push.js";
 import { createShopDiscord } from "./raffle-shop-discord.js";
 import { claimRaffleTracking, raffleTrackingForAccount } from "./raffle-item-tracking.js";
@@ -16,12 +17,13 @@ const discordCartKey = userId => "discord:" + userId;
 const hasAccess = account => account?.id && account.id !== "demo" && !account.disabled;
 
 export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin, dataDir, baseUrl, getAccounts,
-  getWinSources = async () => [], phraseCodec = createPhraseCodec(), sendAdminPush = sendBackgroundAdminPush, runTimers = true }) {
+  getWinSources = async () => [], sendReceiptEmail, phraseCodec = createPhraseCodec(), sendAdminPush = sendBackgroundAdminPush, runTimers = true }) {
   const store = createShopStore(dataDir);
   const mailbox = createShopMailbox(store);
   const winScanner = createLinkedWinScanner({ store, getSources: getWinSources });
   const work = new Map();
   const ownerAlertsInFlight = new Set();
+  const receiptsInFlight = new Set();
   const findAccount = async userId => {
     const accounts = (await getAccounts()).filter(a => hasAccess(a) && a.discordLinkedAt && String(a.discordUserId) === String(userId));
     return accounts.length === 1 ? accounts[0] : null;
@@ -122,13 +124,14 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
     work.set(id, promise);
     return promise;
   }
-  function syncSession(session) {
-    return store.change(state => {
+  async function syncSession(session) {
+    const synced = await store.change(state => {
       const prior = state.orders.find(order => order.id === session.metadata?.shop_order_id)?.status;
       const order = applyShopSession(state, session);
       if (order?.status === "paid" && prior !== "paid") {
         order.ownerPurchaseAlert = {};
         order.checkoutFeedPending = true;
+        order.receipt ||= raffleReceipt(order, baseUrl);
       }
       if (order?.status === "paid" && state.carts) {
         const key = order.guestDiscordCart ? discordCartKey(order.discordUserId) : order.accountId;
@@ -143,6 +146,11 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
       }
       return order;
     });
+    if (synced?.status === "paid" && !synced.receiptSentAt &&
+        Date.now() - (synced.receiptAttemptedAt || 0) > 10 * 60000) {
+      void deliverReceipt(synced).catch(error => console.error("Raffle receipt delivery failed:", error.message));
+    }
+    return synced;
   }
   async function onStripeEvent(event) {
     const session = event.data?.object;
@@ -185,6 +193,31 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
       ownerAlertsInFlight.delete(order.id);
     }
   }
+  async function deliverReceipt(order) {
+    if (order.status !== "paid" || order.receiptSentAt || receiptsInFlight.has(order.id)) return;
+    receiptsInFlight.add(order.id);
+    try {
+      const current = await store.change(state => {
+        const row = state.orders.find(item => item.id === order.id && item.status === "paid");
+        if (!row || row.receiptSentAt || row.receipt &&
+            (!sendReceiptEmail || Date.now() - (row.receiptAttemptedAt || 0) <= 10 * 60000)) return;
+        row.receipt ||= raffleReceipt(row, baseUrl);
+        if (sendReceiptEmail) row.receiptAttemptedAt = Date.now();
+        return row;
+      });
+      if (!current || !sendReceiptEmail) return;
+      await sendReceiptEmail({ ...current.receipt, to: current.email, idempotencyKey: "raffle-receipt-" + current.id });
+      await store.change(state => {
+        const row = state.orders.find(item => item.id === current.id);
+        if (!row || row.receiptSentAt) return;
+        row.receiptSentAt = Date.now();
+        return true;
+      });
+    } finally {
+      receiptsInFlight.delete(order.id);
+    }
+  }
+
   async function deliver(order) {
     await Promise.all([
       alertOwner(order),
@@ -287,6 +320,11 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
         if (expired.length || expiredGuests.length) return true;
       });
       const state = await store.read();
+      const receiptBatch = state.orders.filter(order => order.status === "paid" &&
+        (!order.receipt || sendReceiptEmail && !order.receiptSentAt &&
+          now - (order.receiptAttemptedAt || 0) > 10 * 60000))
+        .sort((a, b) => (a.receiptAttemptedAt || 0) - (b.receiptAttemptedAt || 0)).slice(0, 10);
+      await Promise.allSettled(receiptBatch.map(deliverReceipt));
       for (const order of state.orders) {
         try {
           if (order.status === "paid" && (order.checkoutFeedPending || !order.discordDeliveredAt || (order.totalCents > 0 && !order.verifiedRoleAssignedAt) ||
@@ -398,8 +436,22 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
     return { linkedMailbox, ...(String(linkedMailbox.revision) !== req.query.revision
       ? { wins: recentWins(await store.read()) } : {}) };
   }));
-  app.get(admin, requireAdmin, route(async () => {
+  async function sendStoredReceipt(req, res, adminAccess) {
+    res.set("Cache-Control", "no-store");
     const state = await store.read();
+    const order = state.orders.find(row => row.id === req.params.id && row.status === "paid" &&
+      (adminAccess || !req.customerAdminPreview && row.accountId === String(req.customerAccount?.id)));
+    if (!order) return res.status(404).type("text").send("Receipt not found.");
+    return res.type("text/plain").send((order.receipt || raffleReceipt(order, baseUrl)).text);
+  }
+  app.get(customer + "/orders/:id/receipt", requireCustomer, (req, res, next) =>
+    sendStoredReceipt(req, res, false).catch(next));
+  app.get(admin + "/orders/:id/receipt", requireAdmin, (req, res, next) =>
+    sendStoredReceipt(req, res, true).catch(next));
+  app.get(admin, requireAdmin, route(async req => {
+    const state = await store.read();
+    const orderPages = Math.max(1, Math.ceil(state.orders.length / 100));
+    const ordersPage = Math.min(orderPages, Math.max(1, Number.parseInt(req.query.ordersPage, 10) || 1));
     const unitsById = new Map(state.allocations.map(unit => [unit.id, unit]));
     const winsById = new Map((state.wins || []).map(win => [win.id, win]));
     const productsById = new Map(state.products.map(product => [product.id, product]));
@@ -430,7 +482,9 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
         }
         return row;
       }),
-      orders: state.orders.slice(-100).reverse().map(row => ({ ...publicShopOrder(row), checkoutUrl: null,
+      orderPages, ordersPage, orderCount: state.orders.length,
+      orders: state.orders.slice().reverse().slice((ordersPage - 1) * 100, ordersPage * 100)
+        .map(row => ({ ...publicShopOrder(row), checkoutUrl: null, customerEmail: row.email, receiptSentAt: row.receiptSentAt,
         discordDeliveredAt: row.discordDeliveredAt, stripeSessionId: row.sessionId,
         emailSources: row.lines.map(line => sourceForLine(row, line)).filter(line => line.sources.length) })),
       wins: recentWins(state),

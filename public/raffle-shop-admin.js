@@ -4,6 +4,7 @@ import { groupRaffleWins } from "./raffle-shop-win-groups.js";
 
 const api = "/api/admin/raffle-shop";
 let state;
+let ordersPage = 1;
 let busy = false;
 let inventoryPage = 0;
 let productDraft;
@@ -370,7 +371,8 @@ function renderWins() {
 }
 
 async function load() {
-  state = await request(api);
+  state = await request(api + "?ordersPage=" + ordersPage);
+  ordersPage = state.ordersPage;
   $("shop-admin").hidden = false;
   renderCatalog("categories", "category-form");
   renderCatalog("products", "product-form");
@@ -420,6 +422,11 @@ async function load() {
       }
       card.append(details);
     }
+    if (order.status === "paid") {
+      card.append(node("p", (order.customerEmail || "") + " · " + (order.receiptSentAt
+        ? "Receipt emailed " + easternDate(order.receiptSentAt) : "Receipt email pending")),
+        link("View payment receipt", api + "/orders/" + order.id + "/receipt"));
+    }
     if (order.status === "paid") card.append(node("p", order.discordDeliveredAt
       ? "Private Discord confirmation sent " + easternDate(order.discordDeliveredAt) : "Private Discord confirmation pending"));
     if (order.stripeSessionId && order.status === "paid") {
@@ -430,6 +437,12 @@ async function load() {
     return card;
   }));
   if (!state.orders.length) $("orders").append(node("p", "No shop orders yet."));
+  const previous = action("Newer", () => run(async () => { ordersPage--; await load(); }));
+  const next = action("Older", () => run(async () => { ordersPage++; await load(); }));
+  previous.disabled = ordersPage <= 1;
+  next.disabled = ordersPage >= state.orderPages;
+  $("order-pages").replaceChildren(previous, node("span", state.orderCount + " transactions · Page " + ordersPage +
+    " of " + state.orderPages), next);
 }
 $("refresh").addEventListener("click", () => void run(load));
 let winPollTimer;

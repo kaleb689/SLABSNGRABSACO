@@ -6,7 +6,7 @@
   <title>Raffle Shop Admin | SLABSNGRABSACO</title>
   <link rel="stylesheet" href="/target-raffle-club.css">
   <link rel="stylesheet" href="/raffle-shop.css">
-  <script type="module" src="/raffle-shop-admin.js?v=13"></script>
+  <script type="module" src="/raffle-shop-admin.js?v=14"></script>
 </head>
 <body>
   <header class="top">
@@ -35,7 +35,7 @@
       </section>
       <section class="queue-panel">
         <h2>Raffle selection notices</h2>
-        <p>Only “You were selected” emails appear here. See Recent orders for payments.</p>
+        <p>Only “You were selected” emails appear here. See Transaction history for payments.</p>
         <p id="win-scan-status" role="status"></p>
         <ul id="win-scan-failures" hidden></ul>
         <button id="scan-wins" class="secondary" type="button">Scan linked inboxes</button>
@@ -57,9 +57,10 @@
         <div id="inventory-pages" class="shop-actions"></div>
       </section>
       <section class="queue-panel">
-        <h2>Recent orders</h2>
+        <h2>Transaction history</h2>
         <p id="discord-status"></p>
         <div id="orders" class="queue-list"></div>
+        <div id="order-pages" class="shop-actions"></div>
       </section>
     </div>
   </main>

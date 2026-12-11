@@ -4,7 +4,7 @@ import { protectImapClient, mailboxFailureReason } from "./mailbox-sync.js";
 import { nextDayEasternExpiration } from "./raffle-shop-expiration.js";
 import { importShopAllocation, ShopError, winPhraseEnvelope, applyRaffleCheckout } from "./raffle-shop-store.js";
 
-import { applyRaffleTrackingEvidence, retailerOrderNumber } from "./raffle-item-tracking.js";
+import { applyRaffleTrackingEvidence, autoLinkRaffleTracking, retailerOrderNumber } from "./raffle-item-tracking.js";
 import { trackingEvidenceFromEmail } from "./carrier-tracking.js";
 import { cancellationFromSubject, explicitDeliveryConfirmation, shippingStatusFromMessage } from "./shipping-tracking-policy.js";
 import { authenticateRaffleWin } from "./raffle-shop-win-auth.js";
@@ -214,7 +214,7 @@ export function identifyRaffleCheckout({ subject, sender, text, html, recipientE
     const name = normalize(product.name);
     return name.length >= 12 && itemNames.has(name);
   }).map(product => ({
-    retailer, recipientEmail, productId: product.id, receivedAt, quantity: itemQuantities.get(product.id) || 1,
+    retailer, recipientEmail, productId: product.id, receivedAt, quantity: itemQuantities.get(product.id) || 1, verifiedLineItem: itemQuantities.has(product.id),
     id: hash("raffle-checkout-message", retailer, recipientEmail, product.id, messageId),
     ...(orderNumber ? { orderNumber, orderId: hash("raffle-checkout-order", retailer, recipientEmail, product.id, orderNumber) } : {})
   }));
@@ -485,17 +485,18 @@ export function createLinkedWinScanner({ store, getSources, authenticate = authe
   async function scan() {
     const sources = await getSources();
     const { products, wins = [], allocations = [] } = await store.read();
-    const trackingWinIds = new Set(allocations.filter(unit => unit.raffleTracking).map(unit => unit.sourceId));
+    const trackingWinIds = new Set(allocations.filter(unit => unit.source === "linked-imap" && unit.status === "sold").map(unit => unit.sourceId));
     const trackingMailboxes = new Set(wins.filter(win => trackingWinIds.has(win.id))
       .flatMap(win => [emailAddress(win.mailboxEmail), emailAddress(win.recipientEmail)]).filter(Boolean));
     const result = { mailboxes: sources.length, scanned: 0, wins: 0, updated: 0, autoStocked: 0, checkedOut: 0, failures: {},
       failedInboxes: [], scannedAt: null,
       diagnostics: { examined: 0, oversized: 0, parseErrors: 0, notSelection: 0, selectionNotices: 0, possibleNotices: 0, partialInboxes: 0,
-        reconnects: 0, recoveredInboxes: 0, checkoutMatches: 0, authenticatedCheckouts: 0, failureStages: {} } };
+        reconnects: 0, recoveredInboxes: 0, checkoutMatches: 0, authenticatedCheckouts: 0, autoLinkedTracking: 0, failureStages: {} } };
     progress = { completed: 0, total: sources.length };
     let cursor = 0;
     const checkouts = [];
     const shipments = [];
+    const completeReceipts = [];
     async function worker() {
       while (cursor < sources.length) {
         const index = cursor++;
@@ -507,6 +508,7 @@ export function createLinkedWinScanner({ store, getSources, authenticate = authe
           try {
             await scanSource({ ...source, hasRaffleTracking: trackingMailboxes.has(emailAddress(source.mailboxEmail)) },
               products, matches, mailboxCheckouts, mailboxShipments, result.diagnostics);
+            completeReceipts.push(...mailboxCheckouts);
             result.scanned++;
           } catch (failure) {
             const reason = failure.scanFailure || mailboxFailureReason(failure);
@@ -590,12 +592,14 @@ export function createLinkedWinScanner({ store, getSources, authenticate = authe
       const autoStocked = autoStockVerifiedWins(state);
       const checkedOut = checkouts.sort((a, b) => a.receivedAt - b.receivedAt)
         .reduce((count, checkout) => count + applyRaffleCheckout(state, checkout), 0);
+      const autoLinked = autoLinkRaffleTracking(state, completeReceipts);
       const tracked = applyRaffleTrackingEvidence(state, [...checkouts.filter(item => item.orderNumber), ...shipments]);
-      if (autoStocked || checkedOut || tracked) return { autoStocked, checkedOut };
+      if (autoStocked || checkedOut || tracked || autoLinked) return { autoStocked, checkedOut, autoLinked };
     });
     if (stock) {
       result.autoStocked = stock.autoStocked;
       result.checkedOut += stock.checkedOut;
+      result.diagnostics.autoLinkedTracking += stock.autoLinked;
       revision = randomUUID();
     }
     result.scannedAt = new Date().toISOString();

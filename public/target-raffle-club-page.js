@@ -188,29 +188,12 @@ function renderOrders() {
       detail.append(node("strong", item.name), node("p", item.status.replaceAll("_", " ") +
         (item.orderNumber ? " · Order " + item.orderNumber : "")));
       if (item.trackingUrl) detail.append(link("Track package", item.trackingUrl));
-      if (["awaiting_order_number", "pending_verification"].includes(item.status)) {
-        const form = node("form", undefined, "shop-form");
-        const label = node("label", "Retailer order number");
-        const input = node("input");
-        input.required = true;
-        input.minLength = 5;
-        input.maxLength = 64;
-        input.value = item.orderNumber || "";
-        label.append(input);
-        const save = node("button", "Link tracking");
-        save.type = "submit";
-        form.append(label, save);
-        form.addEventListener("submit", event => {
-          event.preventDefault();
-          void run(async () => {
-            await request(api + "/tracking/" + encodeURIComponent(item.id), "PUT", { orderNumber: input.value });
-            await load();
-          });
-        });
-        detail.append(form);
+      if (item.status === "pending_verification") {
+        detail.append(node("p", "Tracking will appear after the retailer confirms this item."));
       }
       card.append(detail);
     }
+    if (order.status === "paid") card.append(link("View payment receipt", api + "/orders/" + order.id + "/receipt"));
     if (order.pointsEarned) card.append(node("p", "AWARDED " + order.pointsEarned + (order.pointsEarned === 1 ? " POINT!" : " POINTS!")));
     if (order.pointsRedeemed && order.status !== "expired") card.append(node("p", order.pointsRedeemed + " points redeemed"));
     if (["creating", "reserved"].includes(order.status)) {

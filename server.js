@@ -8551,7 +8551,7 @@ targetRaffleClub = registerTargetRaffleClub({
 });
 raffleShop = registerRaffleShop({
   app, stripe, requireCustomer, requireAdmin, dataDir: DATA_DIR, baseUrl: BASE_URL,
-  getAccounts: getCustomerAccounts, getWinSources: getRaffleWinSources
+  getAccounts: getCustomerAccounts, getWinSources: getRaffleWinSources, sendReceiptEmail: sendPurchaseReceiptEmail
 });
 
 

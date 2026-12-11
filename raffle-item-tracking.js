@@ -32,7 +32,7 @@ export function raffleTrackingForAccount(state, accountId) {
       const tracking = unit.raffleTracking;
       return { id: unit.id, shopOrderId: order.id, name: line.name, sku: line.sku, imageUrl: line.imageUrl,
         retailer: win.retailer, orderNumber: tracking?.orderNumber || null,
-        status: tracking?.status || (tracking ? "pending_verification" : "awaiting_order_number"),
+        status: tracking?.status || "pending_verification",
         carrier: tracking?.carrier || null, trackingUrl: tracking?.trackingUrl || null,
         updatedAt: tracking?.updatedAt || null };
     })).reverse();
@@ -55,6 +55,49 @@ export function claimRaffleTracking(state, accountId, allocationId, rawNumber) {
   if (alreadyLinked) throw new ShopError("This retailer order could not be linked to the item.", 409);
   item.unit.raffleTracking = { orderNumber };
   return { saved: true };
+}
+
+export function autoLinkRaffleTracking(state, receipts) {
+  if (!state.orders?.length || !receipts.length) return 0;
+  const index = trackingIndex(state);
+  const items = state.orders.flatMap(order => purchasedItems(index, order)
+    .map(item => ({ ...item, order })));
+  const keys = new Map();
+  for (const receipt of receipts) {
+    if (!receipt.verifiedLineItem || !receipt.orderNumber || receipt.status) continue;
+    const key = JSON.stringify([receipt.retailer, receipt.recipientEmail, receipt.productId, receipt.orderNumber]);
+    if (!keys.has(key)) keys.set(key, receipt);
+  }
+  const matchesByUnit = new Map();
+  const matchesByReceipt = new Map();
+  for (const [key, receipt] of keys) {
+    const sameItem = item => item.line.productId === receipt.productId && item.win.retailer === receipt.retailer &&
+      item.win.recipientEmail.toLowerCase() === receipt.recipientEmail;
+    const ownerAlreadyLinked = items.some(item => sameItem(item) && item.unit.raffleTracking?.orderNumber === receipt.orderNumber);
+    if (ownerAlreadyLinked) continue;
+    const matches = items.filter(item => sameItem(item) && !item.unit.raffleTracking &&
+      (item.order.phraseDeliveredIds?.includes(item.unit.id) || item.order.discordDeliveredAt) &&
+      receipt.receivedAt >= (item.order.paidAt || item.order.createdAt) &&
+      receipt.receivedAt < Date.parse(item.win.expiresAt));
+    if (!matches.length) continue;
+    matchesByReceipt.set(key, matches);
+    for (const item of matches) {
+      if (!matchesByUnit.has(item.unit.id)) matchesByUnit.set(item.unit.id, []);
+      matchesByUnit.get(item.unit.id).push(key);
+    }
+  }
+  let linked = 0;
+  for (const [key, matches] of matchesByReceipt) {
+    const receipt = keys.get(key);
+    const owners = new Set(matches.map(item => item.order.accountId));
+    if (owners.size !== 1 || matches.length !== receipt.quantity ||
+        matches.some(item => matchesByUnit.get(item.unit.id).length !== 1)) continue;
+    for (const item of matches) {
+      item.unit.raffleTracking = { orderNumber: receipt.orderNumber };
+      linked++;
+    }
+  }
+  return linked;
 }
 
 export function applyRaffleTrackingEvidence(state, evidence) {

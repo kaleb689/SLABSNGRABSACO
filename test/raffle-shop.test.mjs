@@ -42,7 +42,7 @@ test("IMAP accepts signed manifests, rejects tampering and deduplicates receipts
   assert.equal(shopCatalog(state, Date.parse("2026-12-06T16:00:00Z")).products.length, 0);
 });
 
-async function setup(t, { sendAdminPush, customers = accounts } = {}) {
+async function setup(t, { sendAdminPush, sendReceiptEmail, customers = accounts } = {}) {
   const dataDir = await mkdtemp(path.join(tmpdir(), "raffle-shop-test-"));
   const app = express();
   app.use(express.json());
@@ -70,7 +70,7 @@ async function setup(t, { sendAdminPush, customers = accounts } = {}) {
     }
   } } };
   const service = registerRaffleShop({ app, stripe, dataDir, baseUrl: "https://slabsngrabsaco.example",
-    getAccounts: async () => customers, sendAdminPush, phraseCodec: createPhraseCodec("test-only-raffle-key"), runTimers: false,
+    getAccounts: async () => customers, sendAdminPush, sendReceiptEmail, phraseCodec: createPhraseCodec("test-only-raffle-key"), runTimers: false,
     requireCustomer(req, res, next) {
       req.customerAccount = customers.find(account => account.id === req.get("x-test-account"));
       if (!req.customerAccount) return res.sendStatus(401);
@@ -623,4 +623,28 @@ test("Discord stock keeps sold-out stock totals until expiry while the shop excl
   const [listing] = shopCatalog(state, Date.now(), { includeSoldOut: true }).products;
   assert.deepEqual([listing.available, listing.stockTotal], [0, 1]);
   assert.deepEqual(shopCatalog(state, Date.parse(listing.expiresAt), { includeSoldOut: true }).products, []);
+});
+
+test("paid raffle receipts are saved and emailed once, with access limited to the owner and Admin", async t => {
+  const emails = [];
+  const { store, admin, customer, product, service, sessions } = await setup(t, {
+    sendReceiptEmail: async mail => { emails.push(mail); }
+  });
+  await customer("buyer", "/cart", "PUT", { productId: product.id, quantity: 1 });
+  const created = await customer("buyer", "/checkout", "POST", { requestId: "receipt-test", totalCents: 500 });
+  const session = [...sessions.values()][0];
+  const event = { type: "checkout.session.completed", data: { object: {
+    ...session, status: "complete", payment_status: "paid"
+  } } };
+  await service.onStripeEvent(event);
+  await service.onStripeEvent(event);
+  const path = "/orders/" + created.data.id + "/receipt";
+  assert.equal((await customer("other", path)).status, 404);
+  assert.equal((await customer("buyer", path)).status, 200);
+  assert.equal((await admin(path)).status, 200);
+  assert.equal(emails.length, 1);
+  assert.equal(emails[0].to, accounts[0].email);
+  assert.match(emails[0].text, /Total paid: \$5\.00 USD/);
+  assert.match((await store.read()).orders[0].receipt.text, /SKU 94888888/);
+  assert.equal((await admin()).data.orderCount, 1);
 });
