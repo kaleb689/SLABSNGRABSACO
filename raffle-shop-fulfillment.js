@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { ShopError, emailAllocationMatches, fulfillmentEmailKey, winPhraseEnvelope } from "./raffle-shop-store.js";
+import { ShopError, emailAllocationMatches, fulfillmentEmailKey, winPhraseEnvelope, shopProductUrl } from "./raffle-shop-store.js";
 
 export function createPhraseCodec(secret = process.env.SUBMISSION_ENCRYPTION_KEY) {
   function key() {
@@ -44,6 +44,7 @@ export function paidWinPhrases(state, order, codec) {
   const units = new Map(state.allocations.map(unit => [unit.id, unit]));
   const wins = new Map((state.wins || []).map(win => [win.id, win]));
   const delivered = new Set(order.phraseDeliveredIds || []);
+  const products = new Map(state.products.map(product => [product.id, product]));
   const entries = [];
   for (const line of order.lines) {
     for (const id of line.allocationIds || []) {
@@ -56,7 +57,10 @@ export function paidWinPhrases(state, order, codec) {
           !emailAllocationMatches(unit, { id: line.productId, sku: line.sku }, win)) {
         throw new Error("Raffle fulfillment allocation mismatch");
       }
-      entries.push({ id, pair: win.recipientEmail + ":" + codec.open(bound.envelope, bound.scope) });
+      const product = products.get(line.productId);
+      const productUrl = line.productUrl || (product?.sku === line.sku ? shopProductUrl(product) : "") ||
+        shopProductUrl({ retailer: win.retailer, sku: line.sku });
+      entries.push({ id, pair: win.recipientEmail + ":" + codec.open(bound.envelope, bound.scope), productUrl });
     }
   }
   return entries;

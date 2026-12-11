@@ -8781,7 +8781,7 @@ app.get("/api/discord/oauth/start", async (req, res) => {
     if (!process.env.DISCORD_BOT_TOKEN || !process.env.DISCORD_CLIENT_SECRET) {
       return res.status(503).send("Discord authorization is not configured yet.");
     }
-    const context = req.query.context === "account" ? "account" : "signup";
+    const context = req.query.context === "account" ? "account" : req.query.context === "checkout-login" ? "checkout-login" : "signup";
     const account = context === "account" ? await getAuthenticatedCustomer(req) : null;
     if (context === "account" && !account) return res.status(401).send("Sign in before connecting Discord.");
     if (account?.discordLinkedAt) return res.status(409).send("Unlink your current Discord account before connecting another one.");
@@ -8795,6 +8795,10 @@ app.get("/api/discord/oauth/start", async (req, res) => {
     const state = crypto.randomBytes(24).toString("hex");
     const checkoutFlow = typeof req.query.checkoutFlow === "string" &&
       /^[a-f0-9-]{36}$/.test(req.query.checkoutFlow) ? req.query.checkoutFlow : undefined;
+    if (context === "checkout-login" && !checkoutFlow) return res.status(400).send("Start Discord sign-in from checkout.");
+    if (checkoutFlow) {
+      res.append("Set-Cookie", `raffle_discord_oauth=${state}; HttpOnly; SameSite=Lax; Path=/api/discord/oauth; Max-Age=600${SECURE_COOKIES ? "; Secure" : ""}`);
+    }
     discordOAuthStates.set(state, { context, checkoutFlow, accountId: account?.id, linkVersion: Number(account?.discordLinkVersion || 0), expiresAt: Date.now() + 600000 });
     const url = new URL("https://discord.com/oauth2/authorize");
     url.search = new URLSearchParams({ client_id: discordOAuthClientId, response_type: "code", redirect_uri: discordRedirectUri, scope: "identify", state }).toString();
@@ -8812,6 +8816,9 @@ app.get("/api/discord/oauth/callback", async (req, res) => {
   let payload = { type: "slabsngrabsaco-discord", error: "Discord authorization was canceled or expired." };
   try {
     if (!pending || pending.expiresAt < Date.now() || typeof req.query.code !== "string") throw new Error("OAuth state invalid or expired");
+    if (pending.checkoutFlow && parseCookies(req).raffle_discord_oauth !== state) {
+      throw new Error("Discord checkout authorization belongs to another browser");
+    }
     const tokenResponse = await fetch("https://discord.com/api/v10/oauth2/token", {
       method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ client_id: discordOAuthClientId, client_secret: process.env.DISCORD_CLIENT_SECRET || "", grant_type: "authorization_code", code: req.query.code, redirect_uri: discordRedirectUri }),
@@ -8826,7 +8833,16 @@ app.get("/api/discord/oauth/callback", async (req, res) => {
     const identity = await identityResponse.json();
     if (!/^\d{17,22}$/.test(identity.id) || !identity.username) throw new Error("Invalid Discord identity");
     const accounts = await getCustomerAccounts();
-    if (accounts.some(item => String(item.discordUserId || "") === identity.id && item.id !== pending.accountId)) {
+    if (pending.context === "checkout-login") {
+      const matches = accounts.filter(item => String(item.discordUserId || "") === identity.id && item.discordLinkedAt);
+      const account = matches.length === 1 ? matches[0] : null;
+      if (!account || account.disabled || account.id === "demo" || account.mustChangePassword) {
+        payload.error = "No active website account is linked to this Discord account. Create an account or sign in with email.";
+      } else {
+        setCustomerSession(res, account);
+        payload = { type: "slabsngrabsaco-discord", signedIn: true };
+      }
+    } else if (accounts.some(item => String(item.discordUserId || "") === identity.id && item.id !== pending.accountId)) {
       payload.error = "This Discord account is already linked to another website account.";
     } else if (pending.context === "account") {
       const signedIn = await getAuthenticatedCustomer(req);

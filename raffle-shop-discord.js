@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { shopCatalog, snowflake, setShopListingQuantity, ShopError } from "./raffle-shop-store.js";
+import { shopCatalog, snowflake, setShopListingQuantity, rafflePointsEarned, ShopError } from "./raffle-shop-store.js";
 import { christmasActive } from "./christmas-branding.js";
 import { paidWinPhrases } from "./raffle-shop-fulfillment.js";
 
@@ -101,6 +101,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
   let roleProvisioning;
   let roleRetryAt = 0;
   const roleAssignments = new Set();
+  const checkoutAnnouncements = new Set();
   const shopUrl = baseUrl + "/target-raffle-club.html";
   const status = () => discord ? {
     ready: true, guildId: discord.guildId, channelId: discord.channelId,
@@ -156,6 +157,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
     await savePanel(context.api, channel.id, "panel", "raffle-shop-panel", payload);
     discord = { ...context, channelId: channel.id,
       controlsChannelId: discord?.guildId === context.guildId ? discord.controlsChannelId : undefined,
+      checkoutChannelId: discord?.guildId === context.guildId ? discord.checkoutChannelId : undefined,
       stockChannelId: discord?.guildId === context.guildId ? discord.stockChannelId : undefined,
       helpChannelId: discord?.guildId === context.guildId ? discord.helpChannelId : undefined,
       stockRoleId: discord?.guildId === context.guildId ? discord.stockRoleId : undefined,
@@ -165,7 +167,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
   }
 
 
-  async function configureStockAlerts(channelId, helpChannelId) {
+  async function configureStockAlerts(channelId, helpChannelId, checkoutChannelId) {
     if (!discord || !snowflake(channelId)) throw new Error("Raffle stock alerts channel is not ready.");
     const { api, guildId } = discord;
     const name = "Raffle Stock Alerts";
@@ -180,6 +182,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
     if (!snowflake(role?.id) || role.managed || String(role.permissions) !== "0") throw new Error("Stock alert role setup failed.");
     discord.stockChannelId = channelId;
     discord.helpChannelId = helpChannelId;
+    discord.checkoutChannelId = checkoutChannelId;
     discord.stockRoleId = role.id;
     void publishStockAlerts();
   }
@@ -447,7 +450,8 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
             line.quantity + "× " + safe(line.name.slice(0, 85)) + " · " +
               (line.quantity > line.available ? "unavailable" : money(line.unitCents * line.quantity)));
           return await update(summary.join("\n") + (cart.lines.length > visibleLines.length ? "\n+" + (cart.lines.length - visibleLines.length) + " more" : "") +
-            (summary.length ? "\n**Total: " + money(cart.totalCents) + "**" : "Your cart is empty."),
+            (summary.length ? "\n**Total: " + money(cart.totalCents) + "**" : "Your cart is empty.") +
+            (account ? "\nRaffle points: " + cart.points + " · Redeem at checkout." : ""),
             ...(cart.checkoutUrl ? [link("Open checkout", cart.checkoutUrl)] : []));
         } catch (error) {
           return await update(error instanceof ShopError ? error.message : "The shop could not update your request.");
@@ -479,6 +483,42 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
     }
     return true;
   }
+  async function publishCheckout(order) {
+    if (!discord?.checkoutChannelId || !order.checkoutFeedPending || order.status !== "paid" ||
+        checkoutAnnouncements.has(order.id)) return;
+    checkoutAnnouncements.add(order.id);
+    const context = discord;
+    try {
+      const account = await findAccount(order.discordUserId);
+      const username = Array.from(String(account?.discordUsername || "").replace(/[^\p{L}\p{N}]/gu, ""));
+      const prefix = safe(username.slice(0, Math.min(2, Math.max(0, username.length - 1))).join(""));
+      const points = rafflePointsEarned(order);
+      const components = [{ type: 10, content: "**" + prefix + "\\*\\*\\* checked out**\n**AWARDED " +
+        points + (points === 1 ? " POINT!" : " POINTS!") + "**" }];
+      for (let i = 0; i < order.lines.length; i += 8) {
+        components.push({ type: 10, content: order.lines.slice(i, i + 8)
+          .map(line => line.quantity + "× " + safe(line.name)).join("\n") });
+      }
+      const images = order.lines.filter(line => /^https:\/\//i.test(line.imageUrl || ""))
+        .map(line => ({ media: { url: line.imageUrl }, description: line.name }));
+      for (let i = 0; i < images.length; i += 10) components.push({ type: 12, items: images.slice(i, i + 10) });
+      const sent = await context.api("/channels/" + context.checkoutChannelId + "/messages", "POST", {
+        flags: 32768, components: [{ type: 17, accent_color: christmasActive() ? 0x18794e : 0x5865f2, components }],
+        allowed_mentions: allowedMentions, nonce: order.id.replaceAll("-", "").slice(0, 24), enforce_nonce: true
+      });
+      if (!snowflake(sent?.id)) throw new Error("Discord did not confirm the raffle checkout post.");
+      await store.change(state => {
+        const current = state.orders.find(row => row.id === order.id);
+        if (!current?.checkoutFeedPending) return;
+        current.checkoutFeedPending = false;
+        current.checkoutFeedMessageId = sent.id;
+        return true;
+      });
+    } finally {
+      checkoutAnnouncements.delete(order.id);
+    }
+  }
+
   async function notifyOwnerPaid(orderId, title, body, path) {
     if (!discord || !snowflake(discord.ownerId)) return false;
     const dm = await discord.api("/users/@me/channels", "POST", { recipient_id: discord.ownerId });
@@ -594,7 +634,8 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
       for (const phrase of phrases) {
         const nonce = createHash("sha256").update(order.id).update(phrase.id).digest("hex").slice(0, 24);
         await discord.api("/channels/" + dm.id + "/messages", "POST", {
-          content: "Raffle Shop fulfillment · " + order.id.slice(0, 8) + "\n```\n" + phrase.pair + "\n```",
+          content: "Raffle Shop fulfillment · " + order.id.slice(0, 8) + "\n```\n" + phrase.pair + "\n```" +
+            (phrase.productUrl ? "\nView item: <" + phrase.productUrl + ">" : ""),
           allowed_mentions: allowedMentions, nonce, enforce_nonce: true
         });
         await store.change(latest => {
@@ -607,7 +648,8 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
       const summary = order.lines.slice(0, 8).map(line => line.quantity + "× " + safe(line.name.slice(0, 80)));
       const prefix = "**Raffle Shop order confirmed** · " + order.id.slice(0, 8) + "\n";
       const sent = await discord.api("/channels/" + dm.id + "/messages", "POST", {
-        content: prefix + summary.join("\n") + "\n**Paid: " + money(order.totalCents) + "**",
+        content: prefix + summary.join("\n") + "\n**Paid: " + money(order.totalCents) + "**\n**AWARDED " +
+          rafflePointsEarned(order) + (rafflePointsEarned(order) === 1 ? " POINT!**" : " POINTS!**"),
         components: [row({ type: 2, style: 5, label: "View order", url: shopUrl + "?order=" + order.id + "#orders" })],
         allowed_mentions: allowedMentions, nonce: order.id.replaceAll("-", "").slice(0, 24), enforce_nonce: true
       });
@@ -622,5 +664,5 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
       dmInFlight.delete(order.id);
     }
   }
-  return { provision, provisionControls, handle, fulfill, assignVerifiedRole, notifyOwnerPaid, notifyRemovedStock, configureStockAlerts, publishStockAlerts, status };
+  return { provision, provisionControls, handle, fulfill, assignVerifiedRole, notifyOwnerPaid, publishCheckout, notifyRemovedStock, configureStockAlerts, publishStockAlerts, status };
 }

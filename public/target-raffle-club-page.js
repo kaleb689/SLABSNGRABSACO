@@ -18,6 +18,7 @@ let catalog = { products: [], categories: [], discounts: [] };
 let customer;
 let sending = false;
 let checkoutRequestId;
+let redeemPoints = 0;
 let discordCheckoutTicket = "";
 let discordVerificationMode = "";
 let discordPopup;
@@ -112,6 +113,8 @@ function renderProducts() {
   $("products").replaceChildren(...(sections.length ? sections : [node("p", "No products available.")]));
 }
 
+const discountTotal = (total, points) => total - Math.round(total * points / 100);
+
 function renderCart() {
   const cart = customer?.cart;
   $("cart-items").replaceChildren();
@@ -128,7 +131,17 @@ function renderCart() {
     $("cart-items").append(entry);
   }
   const open = customer?.orders.some(order => ["creating", "reserved"].includes(order.status));
-  $("cart-total").textContent = cart?.lines.length ? "Total " + money(cart.totalCents) : "";
+  $("raffle-points").hidden = !cart;
+  $("raffle-points").textContent = cart ? cart.points + " raffle points · Earn 1 point per item after payment." : "";
+  const tiers = (cart?.pointTiers || []).filter(tier => tier <= cart.points && cart.totalCents > 0 &&
+    discountTotal(cart.totalCents, tier) >= 50);
+  if (!tiers.includes(redeemPoints)) redeemPoints = 0;
+  $("raffle-redemption").hidden = !cart?.lines.length || !tiers.length;
+  $("raffle-discount").replaceChildren(new Option("Keep my points", "0"), ...tiers.map(tier =>
+    new Option(tier + " points for " + tier + "% off", String(tier))));
+  $("raffle-discount").value = String(redeemPoints);
+  $("raffle-discount").disabled = sending || Boolean(open);
+  $("cart-total").textContent = cart?.lines.length ? "Total " + money(discountTotal(cart.totalCents, redeemPoints)) : "";
   $("checkout").disabled = sending || !cart?.lines.length || !!open || cart.lines.some(line => line.quantity > line.available);
 }
 
@@ -139,6 +152,8 @@ function renderOrders() {
     card.append(node("h3", order.id.slice(0, 8) + " · " + money(order.totalCents)),
       node("p", order.status + " · " + easternDate(order.createdAt)),
       node("p", order.lines.map(line => line.quantity + "× " + line.name).join(" · ")));
+    if (order.pointsEarned) card.append(node("p", "AWARDED " + order.pointsEarned + (order.pointsEarned === 1 ? " POINT!" : " POINTS!")));
+    if (order.pointsRedeemed && order.status !== "expired") card.append(node("p", order.pointsRedeemed + " points redeemed"));
     if (["creating", "reserved"].includes(order.status)) {
       const tools = node("div", undefined, "shop-actions");
       if (order.checkoutUrl) tools.append(link("Resume Stripe checkout", order.checkoutUrl));
@@ -170,6 +185,7 @@ async function load() {
         if (checkoutOnly) {
           const loggedIn = await request("/api/account/session").catch(() => null);
           $("checkout-register").hidden = Boolean(loggedIn?.account);
+          $("checkout-discord-login").hidden = Boolean(loggedIn?.account);
           $("checkout-login").hidden = Boolean(loggedIn?.account);
           $("checkout-connect").hidden = !loggedIn?.account || Boolean(loggedIn.account.discordLinked);
           if (loggedIn?.account?.discordLinked) throw error;
@@ -208,7 +224,8 @@ async function checkout() {
   checkoutRequestId ||= crypto.randomUUID();
   try {
     const order = await request(api + "/checkout", "POST", {
-      requestId: checkoutRequestId, totalCents: customer.cart.totalCents,
+      requestId: checkoutRequestId, totalCents: discountTotal(customer.cart.totalCents, redeemPoints),
+      points: redeemPoints,
       ...(checkoutLink ? { checkout: checkoutLink } : {})
     });
     if (order.checkoutUrl) location.assign(order.checkoutUrl);
@@ -219,6 +236,11 @@ async function checkout() {
     throw error;
   }
 }
+$("raffle-discount").addEventListener("change", event => {
+  redeemPoints = Number(event.target.value);
+  checkoutRequestId = undefined;
+  renderCart();
+});
 const checkoutLimits = $("checkout-limits");
 $("checkout").addEventListener("click", () => {
   $("checkout-limits-items").replaceChildren(...customer.cart.lines.map(line =>
@@ -253,6 +275,7 @@ function acceptCheckoutDiscord(result) {
   discordVerificationMode = "";
   discordCheckoutChannel?.close();
   if (result.error) return notify(result.error);
+  if (mode === "checkout-login" && result.signedIn) return void run(load);
   if (mode === "account" && result.linked) return void run(load);
   if (mode === "signup" && result.ticket) {
     discordCheckoutTicket = result.ticket;
@@ -272,6 +295,7 @@ $("checkout-verify").addEventListener("click", () => {
   $("checkout-create").disabled = true;
   verifyCheckoutDiscord("signup");
 });
+$("checkout-discord-login").addEventListener("click", () => verifyCheckoutDiscord("checkout-login"));
 $("checkout-connect").addEventListener("click", () => verifyCheckoutDiscord("account"));
 $("checkout-register").addEventListener("submit", event => {
   event.preventDefault();

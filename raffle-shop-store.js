@@ -191,12 +191,19 @@ const targetCatalogTitles = new Map([
   ["1012438501", ["One Piece Card Game - Shanks/B", "One Piece Card Game - Shanks/Benn.Beckman - Illustration Box IB-10"]]
 ]);
 
+export function shopProductUrl(product) {
+  if (!product) return "";
+  if (product.productUrl) return product.productUrl;
+  return product.retailer?.trim().toLowerCase() === "target" && /^\d{8,10}$/.test(product.sku)
+    ? "https://www.target.com/p/-/A-" + product.sku : "";
+}
+
 function publicProductDetails(product) {
   if (product.retailer?.trim().toLowerCase() !== "target" || !/^\d{8,10}$/.test(product.sku)) return {};
   const titles = targetCatalogTitles.get(product.sku);
   return {
     name: product.name === titles?.[0] ? titles[1] : product.name,
-    productUrl: product.productUrl || "https://www.target.com/p/-/A-" + product.sku
+    productUrl: shopProductUrl(product)
   };
 }
 
@@ -307,7 +314,44 @@ export function importShopAllocation(state, { sourceId, sku, quantity, receivedA
   return { added: rows.length, expiresAt };
 }
 
-export function reserveShopOrder(state, account, cart, requestId, now = Date.now()) {
+export const pointTiers = [10, 25, 50];
+
+export function rafflePointsEarned(order) {
+  return order.lines.reduce((total, line) => total + line.quantity, 0);
+}
+
+export function rafflePointBalance(state, accountId) {
+  return state.orders.reduce((balance, order) => {
+    if (order.accountId !== String(accountId) || order.status === "expired") return balance;
+    return balance + (order.status === "paid" ? rafflePointsEarned(order) : 0) - (order.pointsRedeemed || 0);
+  }, 0);
+}
+
+export function raffleDiscountedTotal(total, points) {
+  return total - Math.round(total * points / 100);
+}
+
+export function stripeRaffleItems(order) {
+  const items = [];
+  let runningSubtotal = 0;
+  let runningTotal = 0;
+  for (const line of order.lines) {
+    runningSubtotal += line.unitCents * line.quantity;
+    const newTotal = raffleDiscountedTotal(runningSubtotal, order.pointsRedeemed || 0);
+    const lineTotal = newTotal - runningTotal;
+    runningTotal = newTotal;
+    const unitAmount = Math.floor(lineTotal / line.quantity);
+    const remainder = lineTotal % line.quantity;
+    for (const [quantity, cents] of [[line.quantity - remainder, unitAmount], [remainder, unitAmount + 1]]) {
+      if (quantity) items.push({ quantity, price_data: {
+        currency: "usd", unit_amount: cents, product_data: { name: line.name }
+      } });
+    }
+  }
+  return items;
+}
+
+export function reserveShopOrder(state, account, cart, requestId, now = Date.now(), points = 0) {
   const accountId = String(account.id);
   if (!shopId(requestId) || !Array.isArray(cart) || !cart.length || cart.length > 20) {
     throw new ShopError("Choose up to 20 products for checkout.");
@@ -315,11 +359,14 @@ export function reserveShopOrder(state, account, cart, requestId, now = Date.now
   const fingerprint = JSON.stringify(cart.map(line => [line?.productId, line?.quantity]).sort());
   const earlier = state.orders.find(row => row.accountId === accountId && row.requestId === requestId);
   if (earlier) {
-    if (earlier.fingerprint !== fingerprint) throw new ShopError("Start a new checkout for the changed cart.", 409);
+    if (earlier.fingerprint !== fingerprint || (earlier.pointsRedeemed || 0) !== points) throw new ShopError("Start a new checkout for the changed cart.", 409);
     return earlier;
   }
   if (state.orders.some(row => row.accountId === accountId && ["creating", "reserved"].includes(row.status))) {
     throw new ShopError("Finish or cancel your existing checkout before starting another.", 409);
+  }
+  if (points !== 0 && (!pointTiers.includes(points) || rafflePointBalance(state, accountId) < points)) {
+    throw new ShopError("You don’t have enough points for that discount.", 409);
   }
   const catalog = shopCatalog(state, now);
   const inventory = listingInventory(state, now);
@@ -332,14 +379,16 @@ export function reserveShopOrder(state, account, cart, requestId, now = Date.now
     if (!product || product.available < quantity) throw new ShopError("A selected product has insufficient inventory.", 409);
     const units = inventory.get(productId).posted.slice(0, quantity);
     return { productId, sku: product.sku, name: product.name, quantity, unitCents: product.unitCents,
-      discountId: product.discountId, allocationIds: units.map(unit => unit.id) };
+      imageUrl: product.imageUrl, productUrl: product.productUrl, discountId: product.discountId, allocationIds: units.map(unit => unit.id) };
   });
-  const totalCents = lines.reduce((total, line) => total + line.unitCents * line.quantity, 0);
+  const subtotalCents = lines.reduce((total, line) => total + line.unitCents * line.quantity, 0);
+  if (points && subtotalCents === 0) throw new ShopError("A discount is not needed on a free cart.");
+  const totalCents = raffleDiscountedTotal(subtotalCents, points);
   if (totalCents > 99999999 || (totalCents > 0 && totalCents < 50)) {
     throw new ShopError("Checkout must be free or between $0.50 and $999,999.99.");
   }
   const order = { id: randomUUID(), accountId, discordUserId: String(account.discordUserId), email: account.email,
-    fingerprint, requestId, lines, totalCents, status: "creating", createdAt: now,
+    fingerprint, requestId, lines, subtotalCents, totalCents, pointsRedeemed: points, status: "creating", createdAt: now,
     stripeExpiresAt: Math.floor(now / 1000) + 35 * 60 };
   const limits = new Map(state.products.map(product => [product.id, product.listingLimit?.id]));
   const ids = new Set(lines.flatMap(line => line.allocationIds));
@@ -379,5 +428,6 @@ export function applyShopSession(state, session, now = Date.now()) {
 export function publicShopOrder(order) {
   return { id: order.id, status: order.status, createdAt: order.createdAt, paidAt: order.paidAt,
     checkoutUrl: order.status === "reserved" ? order.checkoutUrl : null, totalCents: order.totalCents,
+    pointsEarned: order.status === "paid" ? rafflePointsEarned(order) : 0, pointsRedeemed: order.pointsRedeemed || 0,
     lines: order.lines.map(({ productId, name, sku, quantity, unitCents }) => ({ productId, name, sku, quantity, unitCents })) };
 }

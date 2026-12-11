@@ -9,7 +9,7 @@ import { registerRaffleShop } from "../raffle-shop.js";
 import { createShopDiscord } from "../raffle-shop-discord.js";
 import { nextDayEasternExpiration } from "../raffle-shop-expiration.js";
 import { readAllocationManifest } from "../raffle-shop-imap.js";
-import { createShopStore, importShopAllocation, shopCatalog } from "../raffle-shop-store.js";
+import { createShopStore, importShopAllocation, shopCatalog, rafflePointBalance, stripeRaffleItems } from "../raffle-shop-store.js";
 import { createPhraseCodec, importEmailPhrases } from "../raffle-shop-fulfillment.js";
 
 const linkedAt = "2026-10-01T00:00:00.000Z";
@@ -270,7 +270,9 @@ test("checkout keeps Heavy Hitters and UPC purchases tied to their own win email
   }
   await service.onStripeEvent(event);
   assert.equal(deliveries.filter(text => text.includes("heavy-inbox@example.test:demo Heavy Hitters phrase")).length, 1);
-  assert.doesNotMatch(deliveries.join("\n"), /upc-inbox|demo UPC phrase/);
+  assert.match(deliveries.find(text => text.includes("heavy-inbox@example.test:demo Heavy Hitters phrase")),
+    /phrase\n```\nView item: <https:\/\/www\.target\.com\/p\/-\/A-1013645543>/);
+  assert.doesNotMatch(deliveries.join("\n"), /upc-inbox|demo UPC phrase|A-94888888/);
   const snapshot = (await admin()).data;
   assert.equal(snapshot.orders[0].emailSources[0].sources[0].recipientEmail, "heavy-inbox@example.test");
   assert.equal(snapshot.orders[0].emailSources[0].sku, heavy.sku);
@@ -525,4 +527,63 @@ test("a Discord shopper without an account can keep their cart through account c
   const paid = await customer("registered-at-checkout", "/checkout", "POST", { checkout, totalCents: 500 });
   assert.equal(paid.status, 200);
   assert.equal([...sessions.values()][0].line_items[0].quantity, 1);
+});
+
+test("checkout holds redeemed points, releases them on cancel and awards one per paid raffle item", async t => {
+  const { store, service, admin, customer, product, sessions } = await setup(t);
+  await store.change(state => state.orders.push({
+    id: "prior-paid", accountId: "buyer", status: "paid", lines: [{ quantity: 26 }],
+    createdAt: Date.now() - 60000
+  }));
+  await admin("/inventory", "POST", { sku: product.sku, quantity: 2 });
+  await customer("buyer", "/cart", "PUT", { productId: product.id, quantity: 3 });
+  const start = (id, points, totalCents) => customer("buyer", "/checkout", "POST", { requestId: id, points, totalCents });
+  assert.equal((await start("not-enough", 50, 750)).status, 409);
+  const held = await start("temporary", 25, 1125);
+  assert.equal(held.status, 200);
+  assert.equal((await customer("buyer")).data.cart.points, 1);
+  await customer("buyer", "/orders/" + held.data.id + "/reconcile", "POST", { cancel: true });
+  assert.equal((await customer("buyer")).data.cart.points, 26);
+  const paid = await start("use-ten", 10, 1350);
+  assert.equal(paid.status, 200);
+  const session = sessions.get("cs_test_" + paid.data.id);
+  const event = { type: "checkout.session.completed", data: { object: { ...session, status: "complete", payment_status: "paid" } } };
+  await service.onStripeEvent(event);
+  await service.onStripeEvent(event);
+  assert.equal(rafflePointBalance(await store.read(), "buyer"), 19);
+  assert.equal((await customer("buyer")).data.orders[0].pointsEarned, 3);
+  assert.equal(stripeRaffleItems({ pointsRedeemed: 25, lines: [
+    { quantity: 3, unitCents: 501, name: "A" }, { quantity: 2, unitCents: 499, name: "B" }
+  ] }).reduce((sum, line) => sum + line.quantity * line.price_data.unit_amount, 0), 1876);
+});
+
+test("a paid checkout posts one masked Discord card with each distinct product image", async () => {
+  const account = { id: "buyer", discordUsername: "CardCollector" };
+  const lines = Array.from({ length: 4 }, (_, index) => ({
+    quantity: 1, name: "Box " + index, imageUrl: "https://example.test/image-" + index + ".png"
+  }));
+  const order = { id: "one-paid-order", discordUserId: "888888888888888888", status: "paid", checkoutFeedPending: true, lines };
+  const state = { orders: [order], categories: [], products: [], allocations: [], discounts: [] };
+  const shop = createShopDiscord({ store: { read: async () => state, change: async edit => edit(state) },
+    baseUrl: "https://shop.example.test", findAccount: async () => account });
+  const posts = [];
+  const api = async (route, method, body) => {
+    if (route.endsWith("/roles")) return [
+      { id: "111111111111111111", name: "Raffle Club", permissions: "0" },
+      { id: "222222222222222222", name: "Raffle Stock Alerts", permissions: "0" }
+    ];
+    if (method === "POST" && route.includes("/333333333333333333/")) posts.push(body);
+    if ((method === "GET" || !method) && route.includes("/messages")) return [];
+    return { id: "777777777777777777" };
+  };
+  await shop.provision({ api, guildId: "444444444444444444", appId: "555555555555555555",
+    channels: [{ id: "666666666666666666", name: "raffle-shop", type: 0 }] });
+  await shop.configureStockAlerts("999999999999999999", "123456789012345678", "333333333333333333");
+  await shop.publishCheckout(order);
+  await shop.publishCheckout(order);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].components[0].type, 17);
+  assert.match(posts[0].components[0].components[0].content, /AWARDED 4 POINTS!/);
+  assert.ok(!JSON.stringify(posts[0]).includes(account.discordUsername));
+  assert.equal(posts[0].components[0].components.find(component => component.type === 12).items.length, 4);
 });

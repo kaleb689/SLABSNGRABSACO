@@ -7,7 +7,7 @@
   <title>Raffle Shop | SLABSNGRABSACO</title>
   <link rel="stylesheet" href="/target-raffle-club.css">
   <link rel="stylesheet" href="/raffle-shop.css?v=3">
-  <script type="module" src="/target-raffle-club-page.js?v=9"></script>
+  <script type="module" src="/target-raffle-club-page.js?v=10"></script>
 </head>
 <body>
   <header class="top">
@@ -19,6 +19,7 @@
     <p id="message" role="status" aria-live="polite"></p>
     <section id="checkout-signin" class="queue-panel" aria-labelledby="checkout-account-title" hidden>
       <h2 id="checkout-account-title">Your checkout account</h2>
+      <button id="checkout-discord-login" type="button">Sign in with Discord</button>
       <form id="checkout-register" class="shop-form">
         <label>Email <input name="email" type="email" autocomplete="email" required></label>
         <label>Password <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="200" required></label>
@@ -51,6 +52,8 @@
     <section id="cart" class="queue-panel" aria-labelledby="cart-title">
       <h2 id="cart-title">Cart</h2>
       <div id="cart-items" class="queue-list"></div>
+      <p id="raffle-points" hidden></p>
+      <label id="raffle-redemption" hidden>Redeem points <select id="raffle-discount"></select></label>
       <p id="cart-total"></p>
       <button id="checkout" type="button" disabled>Continue to Stripe</button>
     </section>
