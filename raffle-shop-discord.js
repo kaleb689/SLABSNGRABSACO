@@ -428,10 +428,12 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
           if (action === "help") return await update("Select a product and enter a quantity. Open Cart to check out. " +
             "Available stock closes at the displayed time. Paid orders appear in My orders and are confirmed by private Discord DM.");
           const account = await findAccount(userId);
-          if (!account) return await update("Link your Discord account on the website to continue.", link("Open website"));
+          if (!account && action === "orders") return await update(
+            "Sign in or create an account at checkout to view your orders.", link("Raffle Checkout", shopUrl + "?checkout="));
+          const cartKey = account?.id ?? "discord:" + userId;
           if (action === "quantity") {
             if (!/^\d{1,3}$/.test(value)) throw new ShopError("Enter a quantity from 0 to 100.");
-            await updateCart(account.id, productId, Number(value));
+            await updateCart(cartKey, productId, Number(value));
           }
           if (action === "orders") {
             const orders = await getOrders(account.id);
@@ -439,7 +441,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
               order.status + " · " + money(order.totalCents)).join("\n") || "You have no shop orders.",
             link("View my orders", shopUrl + "#orders"));
           }
-          const cart = await getCart(account.id);
+          const cart = await getCart(cartKey);
           const visibleLines = cart.lines.slice(0, 5);
           const summary = visibleLines.map(line =>
             line.quantity + "× " + safe(line.name.slice(0, 85)) + " · " +

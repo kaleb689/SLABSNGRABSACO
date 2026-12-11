@@ -18,6 +18,11 @@ let catalog = { products: [], categories: [], discounts: [] };
 let customer;
 let sending = false;
 let checkoutRequestId;
+let discordCheckoutTicket = "";
+let discordVerificationMode = "";
+let discordPopup;
+let discordCheckoutFlow;
+let discordCheckoutChannel;
 
 const notify = message => { $("message").textContent = message; };
 async function run(task) {
@@ -110,7 +115,7 @@ function renderProducts() {
 function renderCart() {
   const cart = customer?.cart;
   $("cart-items").replaceChildren();
-  if (!cart?.lines.length) $("cart-items").append(node("p", customer ? "Your cart is empty." : "Sign in with a linked Discord account to open your cart."));
+  if (!cart?.lines.length) $("cart-items").append(node("p", customer ? "Your cart is empty." : (checkoutOnly ? "Create an account or sign in above to load your saved cart." : "Sign in with a linked Discord account to open your cart.")));
   for (const line of cart?.lines || []) {
     const entry = node("div", undefined, "queue-item shop-actions");
     entry.append(node("span", line.quantity + "× " + line.name + " · " +
@@ -160,8 +165,17 @@ function renderCategories() {
 async function load() {
   const [products, account] = await Promise.all([
     checkoutOnly ? Promise.resolve(catalog) : request("/api/raffle-shop/catalog"),
-    request(api + (checkoutLink ? "?checkout=" + encodeURIComponent(checkoutLink) : "")).catch(error => {
-      if (error.status === 401 || error.status === 403) return null;
+    request(api + (checkoutLink ? "?checkout=" + encodeURIComponent(checkoutLink) : "")).catch(async error => {
+      if (error.status === 401 || error.status === 403) {
+        if (checkoutOnly) {
+          const loggedIn = await request("/api/account/session").catch(() => null);
+          $("checkout-register").hidden = Boolean(loggedIn?.account);
+          $("checkout-login").hidden = Boolean(loggedIn?.account);
+          $("checkout-connect").hidden = !loggedIn?.account || Boolean(loggedIn.account.discordLinked);
+          if (loggedIn?.account?.discordLinked) throw error;
+        }
+        return null;
+      }
       throw error;
     })
   ]);
@@ -216,7 +230,74 @@ checkoutLimits.addEventListener("close", () => {
   if (checkoutLimits.returnValue === "continue") void run(checkout);
 });
 $("refresh").addEventListener("click", () => run(load));
-$("checkout-refresh").addEventListener("click", () => run(load));
+function verifyCheckoutDiscord(mode) {
+  discordVerificationMode = mode;
+  discordCheckoutFlow = crypto.randomUUID();
+  discordCheckoutChannel?.close();
+  if (typeof BroadcastChannel !== "undefined") {
+    discordCheckoutChannel = new BroadcastChannel("raffle-discord-" + discordCheckoutFlow);
+    discordCheckoutChannel.addEventListener("message", event => acceptCheckoutDiscord(event.data));
+  }
+  discordPopup = window.open("/api/discord/oauth/start?context=" + mode + "&checkoutFlow=" + discordCheckoutFlow, "raffle-checkout-discord", "popup=yes,width=540,height=760");
+  if (!discordPopup) {
+    discordVerificationMode = "";
+    discordCheckoutChannel?.close();
+    notify("Allow pop-ups to verify your Discord account.");
+  }
+}
+
+function acceptCheckoutDiscord(result) {
+  if (!discordVerificationMode || result?.type !== "slabsngrabsaco-discord" ||
+      result.checkoutFlow !== discordCheckoutFlow) return;
+  const mode = discordVerificationMode;
+  discordVerificationMode = "";
+  discordCheckoutChannel?.close();
+  if (result.error) return notify(result.error);
+  if (mode === "account" && result.linked) return void run(load);
+  if (mode === "signup" && result.ticket) {
+    discordCheckoutTicket = result.ticket;
+    $("checkout-create").disabled = false;
+    $("checkout-verify").textContent = "Verified as " + result.username;
+    notify("Discord verified. Create your account to continue.");
+  }
+}
+
+if (checkoutOnly) {
+  window.addEventListener("message", event => {
+    if (event.origin === location.origin && event.source === discordPopup) acceptCheckoutDiscord(event.data);
+  });
+}
+$("checkout-verify").addEventListener("click", () => {
+  discordCheckoutTicket = "";
+  $("checkout-create").disabled = true;
+  verifyCheckoutDiscord("signup");
+});
+$("checkout-connect").addEventListener("click", () => verifyCheckoutDiscord("account"));
+$("checkout-register").addEventListener("submit", event => {
+  event.preventDefault();
+  if (!discordCheckoutTicket) return notify("Verify Discord to continue.");
+  const fields = new FormData(event.currentTarget);
+  void run(async () => {
+    await request("/api/account/register", "POST", {
+      email: fields.get("email"), password: fields.get("password"),
+      age18Confirmed: fields.has("age18Confirmed"), discordVerificationTicket: discordCheckoutTicket,
+      ...(checkoutLink ? { raffleCheckout: checkoutLink } : {})
+    });
+    discordCheckoutTicket = "";
+    $("checkout-register").reset();
+    $("checkout-create").disabled = true;
+    await load();
+  });
+});
+$("checkout-login-form").addEventListener("submit", event => {
+  event.preventDefault();
+  const fields = new FormData(event.currentTarget);
+  void run(async () => {
+    await request("/api/account/login", "POST", { email: fields.get("email"), password: fields.get("password") });
+    $("checkout-login-form").reset();
+    await load();
+  });
+});
 $("search").addEventListener("input", renderProducts);
 $("category").addEventListener("change", renderProducts);
 $("legacy-billing").addEventListener("click", () => run(async () => {

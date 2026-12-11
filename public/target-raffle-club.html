@@ -7,7 +7,7 @@
   <title>Raffle Shop | SLABSNGRABSACO</title>
   <link rel="stylesheet" href="/target-raffle-club.css">
   <link rel="stylesheet" href="/raffle-shop.css?v=3">
-  <script type="module" src="/target-raffle-club-page.js?v=8"></script>
+  <script type="module" src="/target-raffle-club-page.js?v=9"></script>
 </head>
 <body>
   <header class="top">
@@ -17,7 +17,27 @@
   <main class="content shop">
     <h1 id="page-title">Raffle Shop</h1>
     <p id="message" role="status" aria-live="polite"></p>
-    <p id="checkout-signin" hidden><a href="/#my-profile" target="_blank" rel="noopener">Sign in with your linked Discord account</a>, then return here and <button id="checkout-refresh" type="button" class="secondary">Reload checkout</button>.</p>
+    <section id="checkout-signin" class="queue-panel" aria-labelledby="checkout-account-title" hidden>
+      <h2 id="checkout-account-title">Your checkout account</h2>
+      <form id="checkout-register" class="shop-form">
+        <label>Email <input name="email" type="email" autocomplete="email" required></label>
+        <label>Password <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="200" required></label>
+        <label><input name="age18Confirmed" type="checkbox" required> I confirm I am 18 or older.</label>
+        <div class="shop-actions">
+          <button id="checkout-verify" class="secondary" type="button">Verify Discord</button>
+          <button id="checkout-create" type="submit" disabled>Create account</button>
+        </div>
+      </form>
+      <details id="checkout-login">
+        <summary>Already have an account? Sign in</summary>
+        <form id="checkout-login-form" class="shop-form">
+          <label>Email <input name="email" type="email" autocomplete="email" required></label>
+          <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+          <button type="submit">Sign in</button>
+        </form>
+      </details>
+      <button id="checkout-connect" class="secondary" type="button" hidden>Connect Discord</button>
+    </section>
     <p id="access" hidden>Sign in and link Discord in <a href="/#my-profile">My Profile</a> to buy and view orders.</p>
     <section id="store" class="queue-panel" aria-labelledby="store-title">
       <div class="queue-head"><h2 id="store-title">Store</h2><button id="refresh" class="secondary" type="button">Refresh</button></div>

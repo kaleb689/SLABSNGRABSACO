@@ -42,7 +42,7 @@ test("IMAP accepts signed manifests, rejects tampering and deduplicates receipts
   assert.equal(shopCatalog(state, Date.parse("2026-12-06T16:00:00Z")).products.length, 0);
 });
 
-async function setup(t, { sendAdminPush } = {}) {
+async function setup(t, { sendAdminPush, customers = accounts } = {}) {
   const dataDir = await mkdtemp(path.join(tmpdir(), "raffle-shop-test-"));
   const app = express();
   app.use(express.json());
@@ -70,9 +70,9 @@ async function setup(t, { sendAdminPush } = {}) {
     }
   } } };
   const service = registerRaffleShop({ app, stripe, dataDir, baseUrl: "https://slabsngrabsaco.example",
-    getAccounts: async () => accounts, sendAdminPush, phraseCodec: createPhraseCodec("test-only-raffle-key"), runTimers: false,
+    getAccounts: async () => customers, sendAdminPush, phraseCodec: createPhraseCodec("test-only-raffle-key"), runTimers: false,
     requireCustomer(req, res, next) {
-      req.customerAccount = accounts.find(account => account.id === req.get("x-test-account"));
+      req.customerAccount = customers.find(account => account.id === req.get("x-test-account"));
       if (!req.customerAccount) return res.sendStatus(401);
       next();
     },
@@ -488,4 +488,41 @@ test("Discord edits the cart in place and its checkout link purchases only the s
   const [session] = sessions.values();
   assert.deepEqual(session.line_items.map(line => [line.price_data.product_data.name, line.quantity]), [[product.name, 1]]);
   assert.match(session.success_url, /\?checkout=&order=/);
+});
+
+test("a Discord shopper without an account can keep their cart through account creation", async t => {
+  const customers = [...accounts];
+  const { service, customer, product, sessions } = await setup(t, { customers });
+  const guest = "999999999999999998";
+  const guildId = "111111111111111111", channelId = "222222222222222222", appId = "333333333333333333";
+  let latest;
+  await service.discord.provision({
+    guildId, appId, channels: [{ id: channelId, type: 0, name: "raffle-shop" }],
+    async api(route, method, body) {
+      if (route.endsWith("/roles")) return [{ id: "666666666666666666", name: "Raffle Club", permissions: "0" }];
+      latest = body;
+      return { id: "777777777777777777" };
+    }
+  });
+  const click = (action, extra) => service.discord.handle({
+    guild_id: guildId, channel_id: channelId, id: "test", token: "interaction",
+    member: { user: { id: guest } }, data: { custom_id: "raffleshop:" + action, ...extra }
+  });
+  await click("open");
+  const viewId = latest.data.components[0].components[0].custom_id.split(":").at(-1);
+  await click("quantity:" + viewId + ":" + product.id, {
+    components: [{ components: [{ custom_id: "value", value: "1" }] }]
+  });
+  const url = latest.components[0].components.find(component => component.url).url;
+  const checkout = new URL(url).searchParams.get("checkout");
+  assert.equal(await service.matchesCheckoutSignup(checkout, guest), true);
+  assert.equal(await service.matchesCheckoutSignup(checkout, accounts[0].discordUserId), false);
+  assert.equal((await customer("buyer", "?checkout=" + checkout)).status, 404);
+  customers.push({ id: "registered-at-checkout", discordUserId: guest, discordLinkedAt: linkedAt,
+    email: "new-shopper@example.test" });
+  const cart = await customer("registered-at-checkout", "?checkout=" + checkout);
+  assert.deepEqual(cart.data.cart.lines.map(line => [line.productId, line.quantity]), [[product.id, 1]]);
+  const paid = await customer("registered-at-checkout", "/checkout", "POST", { checkout, totalCents: 500 });
+  assert.equal(paid.status, 200);
+  assert.equal([...sessions.values()][0].line_items[0].quantity, 1);
 });

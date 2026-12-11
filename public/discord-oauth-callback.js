@@ -5,7 +5,7 @@ try {
     window.opener.postMessage(payload, window.location.origin);
   }
   if (typeof BroadcastChannel !== "undefined") {
-    const channel = new BroadcastChannel("slabsngrabsaco-discord-connection");
+    const channel = new BroadcastChannel(payload.checkoutFlow ? "raffle-discord-" + payload.checkoutFlow : "slabsngrabsaco-discord-connection");
     channel.postMessage(payload);
     channel.close();
   }

@@ -8793,7 +8793,9 @@ app.get("/api/discord/oauth/start", async (req, res) => {
       discordOAuthClientId = (await response.json()).id;
     }
     const state = crypto.randomBytes(24).toString("hex");
-    discordOAuthStates.set(state, { context, accountId: account?.id, linkVersion: Number(account?.discordLinkVersion || 0), expiresAt: Date.now() + 600000 });
+    const checkoutFlow = typeof req.query.checkoutFlow === "string" &&
+      /^[a-f0-9-]{36}$/.test(req.query.checkoutFlow) ? req.query.checkoutFlow : undefined;
+    discordOAuthStates.set(state, { context, checkoutFlow, accountId: account?.id, linkVersion: Number(account?.discordLinkVersion || 0), expiresAt: Date.now() + 600000 });
     const url = new URL("https://discord.com/oauth2/authorize");
     url.search = new URLSearchParams({ client_id: discordOAuthClientId, response_type: "code", redirect_uri: discordRedirectUri, scope: "identify", state }).toString();
     res.redirect(url.toString());
@@ -8845,9 +8847,10 @@ app.get("/api/discord/oauth/callback", async (req, res) => {
   } catch (error) {
     console.error("Discord authorization callback:", error.message);
   }
+  if (pending?.checkoutFlow) payload.checkoutFlow = pending.checkoutFlow;
   const safePayload = JSON.stringify(payload).replace(/</g, "\\u003c");
   res.setHeader("Cache-Control", "no-store");
-  res.type("html").send(`<!doctype html><meta charset="utf-8"><title>Discord connection</title><p id="discord-callback-message">Returning to SLABSNGRABSACO…</p><script id="discord-callback-payload" type="application/json">${safePayload}</script><script src="/discord-oauth-callback.js" defer></script>`);
+  res.type("html").send(`<!doctype html><meta charset="utf-8"><title>Discord connection</title><p id="discord-callback-message">Returning to SLABSNGRABSACO…</p><script id="discord-callback-payload" type="application/json">${safePayload}</script><script src="/discord-oauth-callback.js?v=2" defer></script>`);
 });
 
 // Walmart is request-only. This endpoint records the request for staff; it
@@ -8977,6 +8980,14 @@ app.post(
       const discordTicket = String(req.body.discordVerificationTicket || "");
       const verifiedDiscord = discordPendingIdentities.get(discordTicket);
       if (verifiedDiscord && verifiedDiscord.expiresAt <= Date.now()) discordPendingIdentities.delete(discordTicket);
+      if (req.body.raffleCheckout !== undefined) {
+        if (!verifiedDiscord || verifiedDiscord.expiresAt <= Date.now()) {
+          return res.status(400).json({ error: "Verify your Discord account again before creating your account." });
+        }
+        if (!await raffleShop.matchesCheckoutSignup(req.body.raffleCheckout, verifiedDiscord.id)) {
+          return res.status(403).json({ error: "Verify the Discord account that opened this cart. If the link expired, reopen your cart in Discord." });
+        }
+      }
       if (verifiedDiscord && verifiedDiscord.expiresAt > Date.now() &&
         accounts.some(item => item.discordUserId === verifiedDiscord.id)) {
         return res.status(409).json({ error: "This Discord account is already linked to another website account." });
