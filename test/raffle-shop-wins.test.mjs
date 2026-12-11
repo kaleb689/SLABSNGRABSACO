@@ -6,7 +6,8 @@ import { simpleParser } from "mailparser";
 import { authenticateRaffleWin } from "../raffle-shop-win-auth.js";
 import { createPhraseCodec, importEmailPhrases } from "../raffle-shop-fulfillment.js";
 import { EventEmitter } from "node:events";
-import { approveRaffleWin, identifyRaffleWin, createLinkedWinScanner, autoStockVerifiedWins } from "../raffle-shop-wins.js";
+import { approveRaffleWin, identifyRaffleWin, identifyRaffleCheckout, createLinkedWinScanner, autoStockVerifiedWins } from "../raffle-shop-wins.js";
+import { applyRaffleCheckout, setShopListingQuantity, shopCatalog } from "../raffle-shop-store.js";
 import { nextDayEasternExpiration } from "../raffle-shop-expiration.js";
 
 const receivedAt = Date.parse("2026-12-07T21:00:00Z");
@@ -306,4 +307,91 @@ test("new products and alternate raffle subjects do not depend on the existing s
   assert.equal(autoStockVerifiedWins(state, receivedAt), 0);
   assert.equal(identifyRaffleWin({ ...base, subject: "Your raffle entry confirmed", text: "You have been selected in the drawing" }, []), null);
   assert.equal(identifyRaffleWin({ ...base, subject: "Your drawing results", text: "You were not selected" }, []), null);
+});
+
+test("the linked inbox scanner reduces 10/10 stock to 9/10 after a matching signed checkout", async () => {
+  const winReceivedAt = Date.now() - 120000;
+  const state = {
+    categories: [{ id: "cards", active: true }],
+    products: [{ ...product, categoryId: "cards", priceCents: 500, active: true }],
+    discounts: [],
+    allocations: [],
+    wins: Array.from({ length: 11 }, (_, index) => ({
+      ...identifyRaffleWin({ ...message, receivedAt: winReceivedAt }, [product]),
+      id: "win-" + index,
+      recipientEmail: "winner" + index + "@example.test",
+      fulfillmentPhrase: {}
+    }))
+  };
+  for (const win of state.wins) {
+    approveRaffleWin(state, win.id, { authorized: true, productId: product.id, quantity: 1 }, winReceivedAt);
+  }
+  const now = Date.now();
+  setShopListingQuantity(state, product.id, 10, now);
+  const postedWin = state.wins.find(win => win.id === state.allocations.toSorted((a, b) => a.id.localeCompare(b.id))[0].sourceId);
+  const email = {
+    ...message,
+    subject: "Your Target order is confirmed",
+    receivedAt: now,
+    recipientEmail: postedWin.recipientEmail,
+    messageId: "<checkout@target.com>",
+    text: "Order number: 123456789\nTCIN: 94888888\nSee our cancellation policy."
+  };
+  const ratio = () => {
+    const [listing] = shopCatalog(state, now).products;
+    return listing.available + "/" + listing.stockTotal;
+  };
+  assert.equal(ratio(), "10/10");
+  assert.equal(identifyRaffleCheckout({ ...email, text: email.text + "\nNot a real checkout" }, [product]), null);
+  const [checkout] = identifyRaffleCheckout(email, [product]);
+  assert.equal(applyRaffleCheckout(state, { ...checkout, recipientEmail: "someone@example.test" }, now), 0);
+  assert.equal(applyRaffleCheckout(state, { ...checkout, receivedAt: winReceivedAt - 1 }, now), 0);
+
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048,
+    privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "der" } });
+  const base = Buffer.from([
+    "Date: " + new Date(now).toUTCString(),
+    "From: " + email.sender,
+    "To: " + email.recipientEmail,
+    "Subject: " + email.subject,
+    "Message-ID: " + email.messageId,
+    "Content-Type: text/plain",
+    "",
+    email.text.replaceAll("\n", "\r\n"),
+    ""
+  ].join("\r\n"));
+  const signed = await dkimSign(base, { signatureData: [{ signingDomain: "target.com", selector: "test", privateKey }],
+    headerList: ["date", "from", "to", "subject", "message-id", "content-type"] });
+  let source = base;
+  const scanner = createLinkedWinScanner({
+    store: { read: async () => state, change: async edit => edit(state) },
+    authenticate: (raw, evidence) => authenticateRaffleWin(raw, evidence,
+      async () => [["v=DKIM1; k=rsa; p=" + publicKey.toString("base64")]]),
+    getSources: async () => [{ client: () => Object.assign(new EventEmitter(), {
+      usable: true,
+      async connect() {},
+      async logout() {},
+      async getMailboxLock() { return { release() {} }; },
+      async search(query) {
+        assert.ok(query.or.some(filter => filter.subject === "order"));
+        return [1];
+      },
+      async fetchAll() { return [{ uid: 1, internalDate: new Date(now), size: source.length }]; },
+      async *fetch() {
+        yield { uid: 1, internalDate: new Date(now), source,
+          envelope: { from: [{ address: email.sender }], to: [{ address: email.recipientEmail }],
+            messageId: email.messageId, subject: email.subject } };
+      }
+    }) }]
+  });
+  assert.equal((await scanner.sync()).checkedOut, 0);
+  assert.equal(ratio(), "10/10");
+  source = Buffer.concat([Buffer.from(signed.signatures), base]);
+  assert.equal((await scanner.sync()).checkedOut, 1);
+  assert.equal(ratio(), "9/10");
+  assert.equal((await scanner.sync()).checkedOut, 0);
+  assert.equal(applyRaffleCheckout(state, { ...checkout, id: "another-copy" }, now), 0);
+  assert.equal(state.allocations.filter(unit => unit.status === "checked-out").length, 1);
+  assert.equal(state.removalNotices.at(-1).removed[0].email, postedWin.recipientEmail);
+  assert.equal(ratio(), "9/10");
 });

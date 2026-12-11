@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { simpleParser } from "mailparser";
 import { protectImapClient, mailboxFailureReason } from "./mailbox-sync.js";
 import { nextDayEasternExpiration } from "./raffle-shop-expiration.js";
-import { importShopAllocation, ShopError, winPhraseEnvelope } from "./raffle-shop-store.js";
+import { importShopAllocation, ShopError, winPhraseEnvelope, applyRaffleCheckout } from "./raffle-shop-store.js";
 
 import { authenticateRaffleWin } from "./raffle-shop-win-auth.js";
 
@@ -87,11 +87,15 @@ const emailAddress = value => {
   return /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(address) && address.length <= 254 ? address : "";
 };
 
-export function identifyRaffleWin({ subject, sender, text, html, receivedAt }, products) {
+function retailerForSender(sender) {
   const domain = String(sender || "").split("@").at(-1)?.toLowerCase() || "";
   const retailers = [["target.com", "Target"], ["walmart.com", "Walmart"], ["pokemoncenter.com", "Pokémon Center"],
     ["costco.com", "Costco"], ["samsclub.com", "Sam’s Club"]];
-  const retailer = retailers.find(([root]) => domain === root || domain.endsWith("." + root))?.[1];
+  return retailers.find(([root]) => domain === root || domain.endsWith("." + root))?.[1];
+}
+
+export function identifyRaffleWin({ subject, sender, text, html, receivedAt }, products) {
+  const retailer = retailerForSender(sender);
   const body = String(text || "").slice(0, 36000).replace(/[’]/g, "'");
   const header = String(subject || "").normalize("NFKC").trim().replace(/\s+/g, " ");
   if (!retailer || !Number.isFinite(receivedAt) || nonWinSubject.test(header)) return null;
@@ -132,6 +136,44 @@ export function identifyRaffleWin({ subject, sender, text, html, receivedAt }, p
     ...(drawing.imageUrl ? { imageUrl: drawing.imageUrl } : {}),
     ...(productUrl ? { productUrl } : {}),
     receivedAt, expiresAt: nextDayEasternExpiration(receivedAt) };
+}
+
+const checkoutSubject = /\b(?:order(?:\s+[\w’'-]+){0,3}\s+(?:confirmed|placed)|order confirmation|thanks? for (?:your order|shopping)|thank you for your (?:order|purchase)|purchase (?:confirmed|confirmation|complete(?:d)?)|checkout (?:successful|complete(?:d)?))\b/i;
+const simulatedCheckout = /\b(?:test (?:email|order|checkout|purchase)|sample (?:email|order|checkout|purchase)|not (?:a real|an actual) (?:order|checkout|purchase))\b/i;
+const failedCheckout = /\b(?:cancel(?:l?ed|lation)|payment failed|unconfirmed|not (?:been )?(?:confirmed|placed|completed|successful))\b/i;
+
+export function identifyRaffleCheckout({ subject, sender, text, html, recipientEmail, messageId, receivedAt }, products) {
+  const retailer = retailerForSender(sender);
+  const body = String(text || "").slice(0, 36000);
+  const header = String(subject || "").trim();
+  if (!retailer || !recipientEmail || !messageId || !checkoutSubject.test(header) ||
+      /^(?:fw[d]?|re)\s*:/i.test(header) || failedCheckout.test(header) || simulatedCheckout.test(header + " " + body)) return null;
+
+  const skuKey = value => String(value || "").toUpperCase();
+  const links = retailer === "Target" ? targetProductLinks(html) : new Map();
+  const explicitSkus = new Set(Array.from(
+    body.matchAll(/\b(?:SKU|TCIN|item number)\s*[:#]\s*([a-z0-9][a-z0-9._-]{2,63})\b/gi),
+    match => skuKey(match[1])));
+  const linkedSkus = new Set(links.keys());
+  for (const url of retailer === "Target" ? body.match(/https:\/\/[^\s<>"']+/gi) || [] : []) {
+    const sku = targetProductSkuFromHref(url.replace(/[).,\]]+$/, ""));
+    if (sku) linkedSkus.add(sku);
+  }
+  const itemNames = new Set(body.split(/\r?\n/).map(line => normalize(line.replace(/^\s*(?:product|item)(?: name)?\s*:\s*/i, ""))));
+  const orderNumber = (header + "\n" + body).match(
+    /\border\s*(?:(?:number|id)\s*[:#]?|#)\s*([\w-]{5,64})\b/i
+  )?.[1]?.toUpperCase();
+  return products.filter(product => {
+    if (normalize(product.retailer) !== normalize(retailer)) return false;
+    if (explicitSkus.size) return explicitSkus.has(skuKey(product.sku));
+    if (linkedSkus.size === 1 && linkedSkus.has(skuKey(product.sku))) return true;
+    const name = normalize(product.name);
+    return name.length >= 12 && itemNames.has(name);
+  }).map(product => ({
+    retailer, recipientEmail, productId: product.id, receivedAt,
+    id: hash("raffle-checkout-message", retailer, recipientEmail, product.id, messageId),
+    ...(orderNumber ? { orderId: hash("raffle-checkout-order", retailer, recipientEmail, product.id, orderNumber) } : {})
+  }));
 }
 
 export function approveRaffleWin(state, id, input, now = Date.now()) {
@@ -197,16 +239,16 @@ export function autoStockVerifiedWins(state, now = Date.now()) {
   return stocked;
 }
 
-export function createLinkedWinScanner({ store, getSources }) {
+export function createLinkedWinScanner({ store, getSources, authenticate = authenticateRaffleWin }) {
   let running, lastResult, progress, error;
   let revision = randomUUID();
   // Retry a temporary transport disconnect once, with a fresh client. Never
   // retry an authentication, access restriction, or provider throttling error.
-  async function scanSource(source, products, wins, diagnostics) {
+  async function scanSource(source, products, wins, checkouts, diagnostics) {
     const completed = new Set();
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        await scanSourceOnce(source, products, wins, diagnostics, completed);
+        await scanSourceOnce(source, products, wins, checkouts, diagnostics, completed);
         if (attempt) diagnostics.recoveredInboxes++;
         return;
       } catch (failure) {
@@ -217,7 +259,7 @@ export function createLinkedWinScanner({ store, getSources }) {
       }
     }
   }
-  async function scanSourceOnce(source, products, wins, diagnostics, completed) {
+  async function scanSourceOnce(source, products, wins, checkouts, diagnostics, completed) {
     let client, deadline, commandDeadline;
     let timedOut = false;
     let phase = "connect";
@@ -240,7 +282,7 @@ export function createLinkedWinScanner({ store, getSources }) {
         const cutoff = Math.max(now - 7 * day, Date.parse(source.sinceAt || "") || 0);
         arm("search");
         const uids = await client.search({
-          since: new Date(cutoff - day), or: ["raffle", "drawing", "lottery", "selected", "winner", "you won", "chosen", "congratulations", "selection", "purchase opportunity", "purchase window"]
+          since: new Date(cutoff - day), or: ["raffle", "drawing", "lottery", "selected", "winner", "you won", "chosen", "congratulations", "selection", "purchase opportunity", "purchase window", "order", "shopping", "purchase", "checkout"]
             .map(subject => ({ subject }))
         }, { uid: true });
         if (!uids?.length) return;
@@ -294,14 +336,22 @@ export function createLinkedWinScanner({ store, getSources }) {
               if (key) completed.add(key);
               diagnostics.examined++;
               const win = identifyRaffleWin({ sender, subject, receivedAt, text: parsed.text, html: parsed.html }, products);
-              if (!win) { diagnostics.notSelection++; continue; }
-              if (win.selectionNotice) diagnostics.selectionNotices++;
-              else diagnostics.possibleNotices++;
-              const messageKey = message.envelope?.messageId || hash(sender, subject, parsed.text);
               const recipients = [...new Set((message.envelope?.to || []).map(item => emailAddress(item.address)).filter(Boolean))];
               const mailboxEmail = emailAddress(source.mailboxEmail);
               const recipientEmail = recipients.length === 1 ? recipients[0] : "";
-              const authenticated = win.selectionNotice && await authenticateRaffleWin(message.source,
+              if (!win) {
+                diagnostics.notSelection++;
+                const evidence = { sender, subject, recipientEmail, receivedAt, messageId: message.envelope?.messageId, parsed };
+                const orders = identifyRaffleCheckout({ ...evidence, text: parsed.text, html: parsed.html }, products);
+                if (orders?.length && await authenticate(message.source, { ...evidence, retailer: orders[0].retailer })) {
+                  checkouts.push(...orders.map(order => ({ ...order, receivedAt: parsed.date.getTime() })));
+                }
+                continue;
+              }
+              if (win.selectionNotice) diagnostics.selectionNotices++;
+              else diagnostics.possibleNotices++;
+              const messageKey = message.envelope?.messageId || hash(sender, subject, parsed.text);
+              const authenticated = win.selectionNotice && await authenticate(message.source,
                 { retailer: win.retailer, sender, recipientEmail, messageId: message.envelope?.messageId, subject, parsed, receivedAt });
               if (authenticated) {
                 const signedExpiry = nextDayEasternExpiration(parsed.date.getTime());
@@ -343,12 +393,13 @@ export function createLinkedWinScanner({ store, getSources }) {
   async function scan() {
     const sources = await getSources();
     const { products } = await store.read();
-    const result = { mailboxes: sources.length, scanned: 0, wins: 0, updated: 0, autoStocked: 0, failures: {},
+    const result = { mailboxes: sources.length, scanned: 0, wins: 0, updated: 0, autoStocked: 0, checkedOut: 0, failures: {},
       failedInboxes: [], scannedAt: null,
       diagnostics: { examined: 0, oversized: 0, parseErrors: 0, notSelection: 0, selectionNotices: 0, possibleNotices: 0, partialInboxes: 0,
         reconnects: 0, recoveredInboxes: 0, failureStages: {} } };
     progress = { completed: 0, total: sources.length };
     let cursor = 0;
+    const checkouts = [];
     async function worker() {
       while (cursor < sources.length) {
         const index = cursor++;
@@ -356,7 +407,7 @@ export function createLinkedWinScanner({ store, getSources }) {
         try {
           const matches = [];
           try {
-            await scanSource(source, products, matches, result.diagnostics);
+            await scanSource(source, products, matches, checkouts, result.diagnostics);
             result.scanned++;
           } catch (failure) {
             const reason = failure.scanFailure || mailboxFailureReason(failure);
@@ -430,8 +481,16 @@ export function createLinkedWinScanner({ store, getSources }) {
     const workers = await Promise.allSettled(Array.from({ length: Math.min(3, sources.length) }, worker));
     const failed = workers.find(worker => worker.status === "rejected");
     if (failed) throw failed.reason;
-    result.autoStocked = await store.change(state => autoStockVerifiedWins(state) || undefined) || 0;
-    if (result.autoStocked) revision = randomUUID();
+    const stock = await store.change(state => {
+      const autoStocked = autoStockVerifiedWins(state);
+      const checkedOut = checkouts.sort((a, b) => a.receivedAt - b.receivedAt)
+        .reduce((count, checkout) => count + applyRaffleCheckout(state, checkout), 0);
+      if (autoStocked || checkedOut) return { autoStocked, checkedOut };
+    });
+    if (stock) {
+      Object.assign(result, stock);
+      revision = randomUUID();
+    }
     result.scannedAt = new Date().toISOString();
     return (lastResult = result);
   }

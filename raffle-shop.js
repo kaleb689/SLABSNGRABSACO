@@ -368,7 +368,7 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
     const result = await store.change(state => {
       const item = state.allocations.find(row => row.id === req.params.id);
       if (!item) throw new ShopError("Inventory allocation not found.", 404);
-      if (["reserved", "sold"].includes(item.status)) throw new ShopError("Reserved and sold stock cannot be changed.", 409);
+      if (["reserved", "sold", "checked-out"].includes(item.status)) throw new ShopError("Reserved, sold, and checked-out stock cannot be changed.", 409);
       if (req.body?.status === "removed") {
         if (item.status !== "removed") removeShopAllocation(state, item);
       } else if (req.body?.status === "available" && Date.parse(item.expiresAt) > Date.now()) {
@@ -427,7 +427,7 @@ export function registerRaffleShop({ app, stripe, requireCustomer, requireAdmin,
     const runSync = () => void mailbox.sync().catch(error => console.error("Raffle Shop IMAP:", error.message));
     setInterval(runSweep, 60000).unref();
     setInterval(() => { void discord.notifyRemovedStock(); void discord.publishStockAlerts(); }, 60000).unref();
-    const runWinScan = () => void winScanner.sync().then(result => console.log("Raffle linked scan summary:", JSON.stringify({ mailboxes:result.mailboxes, scanned:result.scanned, wins:result.wins, updated:result.updated, diagnostics:result.diagnostics, failures:result.failures }))).catch(error => console.error("Raffle Shop linked scan failed:", error.name));
+    const runWinScan = () => void winScanner.sync().then(result => console.log("Raffle linked scan summary:", JSON.stringify({ mailboxes:result.mailboxes, scanned:result.scanned, wins:result.wins, updated:result.updated, checkedOut:result.checkedOut, diagnostics:result.diagnostics, failures:result.failures }))).catch(error => console.error("Raffle Shop linked scan failed:", error.name));
     setTimeout(runWinScan, 30000).unref();
     setInterval(runWinScan, 300000).unref();
     if (mailbox.status().configured) {

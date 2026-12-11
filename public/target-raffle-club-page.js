@@ -49,7 +49,7 @@ function renderProducts() {
     if (product.regularUnitCents !== product.unitCents) price.append(" ", node("s", money(product.regularUnitCents)));
     facts.append(node("div"), node("div"), node("div"), node("div"), node("div"));
     const values = [
-      ["Price", price], ["Available", node("dd", String(product.available))],
+      ["Price", price], ["Available", node("dd", product.available + "/" + (product.stockTotal ?? product.available))],
       ["Retailer", node("dd", product.retailer)], ["Raffle expires", node("dd", easternDate(product.expiresAt))],
       ["Shipping", node("dd", product.shipping)]
     ];
@@ -194,3 +194,27 @@ run(async () => {
   }
   await legacy().catch(() => {});
 });
+
+let refreshingStock = false;
+setInterval(async () => {
+  if (document.hidden || sending || refreshingStock || $("products").contains(document.activeElement)) return;
+  const current = catalog;
+  refreshingStock = true;
+  try {
+    const next = await request("/api/raffle-shop/catalog");
+    if (sending || current !== catalog || $("products").contains(document.activeElement) ||
+        JSON.stringify(next) === JSON.stringify(current)) return;
+    catalog = next;
+    if (customer) {
+      for (const line of customer.cart.lines) {
+        line.available = catalog.products.find(product => product.id === line.productId)?.available ?? 0;
+      }
+    }
+    renderProducts();
+    renderCart();
+  } catch {
+    // Keep the last loaded stock until the next refresh.
+  } finally {
+    refreshingStock = false;
+  }
+}, 15000);

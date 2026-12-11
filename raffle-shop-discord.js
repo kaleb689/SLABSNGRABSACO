@@ -39,7 +39,7 @@ export function discordShopCatalog(catalog, view) {
       ...(product.imageUrl ? { thumbnail: { url: product.imageUrl } } : {}),
       fields: [
         { name: "Price", value: price(product), inline: true },
-        { name: "Available", value: String(product.available), inline: true },
+        { name: "Available", value: product.available + "/" + (product.stockTotal ?? product.available), inline: true },
         { name: "Retailer", value: safe(product.retailer), inline: true },
         { name: "Raffle expires", value: "⌛ Expires " + timestamp(product.expiresAt) },
         { name: "Shipping", value: safe(product.shipping) }
@@ -175,7 +175,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
       const context = discord;
       const pending = await store.change(state => {
         const products = shopCatalog(state).products.map(product => ({
-          id: product.id, name: product.name, available: product.available,
+          id: product.id, name: product.name, available: product.available, stockTotal: product.stockTotal,
           unitCents: product.unitCents, expiresAt: product.expiresAt
         })).sort((a,b) => a.id.localeCompare(b.id));
         const digest = createHash("sha256").update(JSON.stringify(products)).digest("hex");
@@ -192,7 +192,7 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
       if (pending) {
         const total = pending.products.reduce((sum, item) => sum + item.available, 0);
         const details = pending.products.slice(0, 15).map(product =>
-          "**" + product.available + "×** " + safe(product.name.slice(0, 130)) + " — **" + money(product.unitCents) +
+          "**" + product.available + "/" + (product.stockTotal ?? product.available) + " available** · " + safe(product.name.slice(0, 130)) + " — **" + money(product.unitCents) +
           "**\nExpires " + timestamp(product.expiresAt)).join("\n\n");
         const ping = !pending.initial;
         const sent = await context.api("/channels/" + context.stockChannelId + "/messages", "POST", {

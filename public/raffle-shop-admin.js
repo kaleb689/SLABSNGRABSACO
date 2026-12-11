@@ -184,7 +184,7 @@ function renderWinStatus() {
     ? (progress ? "Scanning linked inboxes · " + progress.completed + " of " + progress.total + " checked" : "Loading linked inboxes…")
     : error || (lastResult
       ? "Scan complete · " + lastResult.scanned + " of " + lastResult.mailboxes + " inboxes scanned · " +
-        lastResult.wins + " new wins · " + (lastResult.updated || 0) + " updated · " + (lastResult.autoStocked || 0) + " listed automatically · " +
+        lastResult.wins + " new wins · " + (lastResult.updated || 0) + " updated · " + (lastResult.autoStocked || 0) + " listed automatically · " + (lastResult.checkedOut || 0) + " checked out by email · " +
         failures + " failed · " + easternDate(lastResult.scannedAt)
       : "Waiting for the first linked inbox scan.");
   const diagnostics = lastResult?.diagnostics;

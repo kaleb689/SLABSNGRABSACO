@@ -88,15 +88,22 @@ function listingInventory(state, now) {
     eligible.get(unit.productId).push(unit);
   }
   const used = new Map();
+  const unavailable = new Map();
   for (const unit of state.allocations) {
-    if (!unit.listingLimitId || !["reserved", "sold"].includes(unit.status)) continue;
-    used.set(unit.listingLimitId, (used.get(unit.listingLimitId) || 0) + 1);
+    if (!["reserved", "sold", "checked-out"].includes(unit.status)) continue;
+    if (Date.parse(unit.expiresAt) > now) {
+      if (!unavailable.has(unit.productId)) unavailable.set(unit.productId, []);
+      unavailable.get(unit.productId).push(unit);
+    }
+    if (unit.listingLimitId) used.set(unit.listingLimitId, (used.get(unit.listingLimitId) || 0) + 1);
   }
   return new Map(state.products.map(product => {
     const units = eligible.get(product.id) || [];
     const limit = product.listingLimit;
     const remaining = limit ? Math.max(0, limit.quantity - (used.get(limit.id) || 0)) : null;
-    return [product.id, { units, posted: remaining === null ? units : units.slice(0, remaining), remaining }];
+    const posted = remaining === null ? units : units.slice(0, remaining);
+    const depleted = (unavailable.get(product.id) || []).filter(unit => !limit || unit.listingLimitId === limit.id);
+    return [product.id, { units, posted, remaining, depleted }];
   }));
 }
 
@@ -140,6 +147,32 @@ export function removeShopAllocation(state, unit) {
   unit.status = "removed";
 }
 
+export function applyRaffleCheckout(state, checkout, now = Date.now()) {
+  if (state.allocations.some(unit => unit.retailerCheckout &&
+    (unit.retailerCheckout.id === checkout.id ||
+      (checkout.orderId && unit.retailerCheckout.orderId === checkout.orderId)))) return 0;
+
+  const product = state.products.find(row => row.id === checkout.productId);
+  if (!product || product.retailer.toLowerCase() !== checkout.retailer.toLowerCase()) return 0;
+  const wins = new Map((state.wins || []).filter(win => win.selectionNotice &&
+    win.recipientEmail?.toLowerCase() === checkout.recipientEmail &&
+    win.receivedAt <= checkout.receivedAt && checkout.receivedAt < Date.parse(win.expiresAt)).map(win => [win.id, win]));
+  const candidates = state.allocations.filter(unit => unit.source === "linked-imap" && unit.productId === product.id &&
+    Date.parse(unit.expiresAt) > now && checkout.receivedAt < Date.parse(unit.expiresAt) &&
+    emailAllocationMatches(unit, product, wins.get(unit.sourceId)));
+  if (new Set(candidates.map(unit => unit.sourceId)).size !== 1) return 0;
+  const unit = candidates.find(row => row.status === "available");
+  if (!unit || candidates.some(row => ["reserved", "sold"].includes(row.status))) return 0;
+
+  const listing = listingInventory(state, now).get(product.id);
+  if (product.listingLimit && listing.posted.includes(unit)) unit.listingLimitId = product.listingLimit.id;
+  else delete unit.listingLimitId;
+  queueRemovedStock(state, product, [unit]);
+  unit.status = "checked-out";
+  unit.retailerCheckout = { id: checkout.id, orderId: checkout.orderId, receivedAt: checkout.receivedAt };
+  return 1;
+}
+
 export function shopCatalog(state, now = Date.now()) {
   const categories = state.categories.filter(row => row.active);
   const inventory = listingInventory(state, now);
@@ -147,8 +180,8 @@ export function shopCatalog(state, now = Date.now()) {
     .filter(product => product.active && inventory.get(product.id).posted.length && categories.some(c => c.id === product.categoryId))
     .map(product => {
       const { listingLimit, ...listing } = product;
-      const units = inventory.get(product.id).posted;
-      return { ...listing, available: units.length, expiresAt: units[0].expiresAt,
+      const { posted, depleted } = inventory.get(product.id);
+      return { ...listing, available: posted.length, stockTotal: posted.length + depleted.length, expiresAt: posted[0].expiresAt,
         ...quoteRaffleProduct(product, 1, state.discounts, now) };
     });
   const saleIds = new Set(products.map(product => product.discountId));
