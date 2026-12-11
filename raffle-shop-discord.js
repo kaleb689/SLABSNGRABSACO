@@ -109,12 +109,28 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
     ...(discord.verifiedRoleId ? { verifiedRoleId: discord.verifiedRoleId } : {})
   } : { ready: false };
   function newView(userId) {
-    const now = Date.now();
-    for (const [key, value] of views) if (now - value.createdAt > 1800000) views.delete(key);
-    const id = randomUUID();
-    const view = { id, userId, page: 0, categoryPage: 0, search: "", categoryId: null, createdAt: now };
-    views.set(id, view);
-    return view;
+    return { id: randomUUID(), userId, page: 0, categoryPage: 0, search: "", categoryId: null };
+  }
+  async function deleteStoreView(view) {
+    try {
+      await view.api(view.responsePath, "DELETE");
+      clearTimeout(view.expiry);
+    } catch (error) {
+      if (/HTTP 404/.test(error.message)) clearTimeout(view.expiry);
+      else console.error("Could not remove a private Raffle Shop view.");
+    }
+  }
+  function rememberStoreView(view, context, token) {
+    const previous = views.get(view.userId);
+    view.api = context.api;
+    view.responsePath = "/webhooks/" + context.appId + "/" + token + "/messages/@original";
+    // Interaction webhooks expire after 15 minutes. Retire the view while its response can still be deleted.
+    view.expiry = setTimeout(() => {
+      if (views.get(view.userId) === view) views.delete(view.userId);
+      void deleteStoreView(view);
+    }, 14 * 60000).unref();
+    views.set(view.userId, view);
+    if (previous) void deleteStoreView(previous);
   }
   async function provision(context) {
     const festive = christmasActive();
@@ -387,8 +403,14 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
         }
       }
       if (d.channel_id !== discord.channelId) return false;
-      const view = action === "open" ? newView(userId) : views.get(viewId);
-      if (!view || view.userId !== userId || Date.now() - view.createdAt > 1800000) {
+      const view = action === "open" ? newView(userId) : views.get(userId);
+      if (!view || (action !== "open" && view.id !== viewId)) {
+        if (d.type === 3 && (d.message?.flags & 64)) {
+          await respond(6);
+          await deleteStoreView({ api: discord.api,
+            responsePath: "/webhooks/" + discord.appId + "/" + d.token + "/messages/@original" });
+          return;
+        }
         return await reply("This store view expired. Open the store again.");
       }
       if (action === "search") return await modal("Search the store", "searched:" + view.id, "What are you looking for?", 80);
@@ -442,8 +464,11 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
         view.page = 0;
       }
       const data = discordShopCatalog(catalog, view);
-      if (action === "open" || action === "searched") await respond(4, { ...data, flags: 64 });
-      else await respond(7, data);
+      if (action === "open") {
+        const context = discord;
+        await respond(4, { ...data, flags: 64 });
+        rememberStoreView(view, context, d.token);
+      } else await respond(7, data);
     } catch (error) {
       console.error("Raffle shop Discord interaction failed", error.name);
       if (!acknowledged) await reply("The store is temporarily unavailable.").catch(() => {});

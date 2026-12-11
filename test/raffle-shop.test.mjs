@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import express from "express";
 import { registerRaffleShop } from "../raffle-shop.js";
+import { createShopDiscord } from "../raffle-shop-discord.js";
 import { nextDayEasternExpiration } from "../raffle-shop-expiration.js";
 import { readAllocationManifest } from "../raffle-shop-imap.js";
 import { createShopStore, importShopAllocation, shopCatalog } from "../raffle-shop-store.js";
@@ -409,4 +410,42 @@ test("confirmed purchases alert Admin push and the server owner once without sha
   assert.match(notifications[0].content, /\$5\.00.*Elite Trainer Box/);
   assert.doesNotMatch(JSON.stringify([pushes, notifications]), /buyer@example\.test/);
   assert.equal((await admin()).data.orders[0].status, "paid");
+});
+
+test("Discord opens one private catalog per user and searches update it in place", async () => {
+  const state = { categories: [], products: [], allocations: [], discounts: [] };
+  const shop = createShopDiscord({ store: { read: async () => state, change: async edit => edit(state) },
+    baseUrl: "https://shop.example.test" });
+  const guildId = "111111111111111111";
+  const appId = "222222222222222222";
+  const channelId = "333333333333333333";
+  const userId = "444444444444444444";
+  const otherId = "555555555555555555";
+  const calls = [];
+  const api = async (path, method, body) => {
+    calls.push({ path, method, body });
+    if (path.endsWith("/roles")) return [{ id: "666666666666666666", name: "Raffle Club", permissions: "0" }];
+    return { id: "777777777777777777" };
+  };
+  await shop.provision({ guildId, appId, api, channels: [{ id: channelId, name: "raffle-shop", type: 0 }] });
+  const send = (token, customId, user = userId, options = {}) => shop.handle({
+    id: "888888888888888888", token, type: 3, channel_id: channelId, guild_id: guildId,
+    member: { user: { id: user } }, data: { custom_id: customId }, ...options
+  });
+  await send("first", "raffleshop:open");
+  await send("other", "raffleshop:open", otherId);
+  await send("current", "raffleshop:open");
+  const deleted = calls.filter(call => call.method === "DELETE");
+  assert.deepEqual(deleted.map(call => call.path), ["/webhooks/" + appId + "/first/messages/@original"]);
+  const current = calls.find(call => call.path.endsWith("/current/callback"));
+  const search = current.body.data.components.flatMap(group => group.components)
+    .find(component => component.custom_id.startsWith("raffleshop:search:"));
+  const id = search.custom_id.split(":").at(-1);
+  await send("search", "raffleshop:searched:" + id, userId, { type: 5, data: {
+    custom_id: "raffleshop:searched:" + id,
+    components: [{ components: [{ custom_id: "value", value: "One Piece" }] }]
+  } });
+  const searched = calls.find(call => call.path.endsWith("/search/callback"));
+  assert.equal(searched.body.type, 7);
+  assert.match(searched.body.data.embeds[0].description, /One Piece/);
 });
