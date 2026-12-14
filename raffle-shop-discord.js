@@ -621,25 +621,38 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
   }
 
   async function refreshTracking(order, state) {
-    if (!discord || !snowflake(order.discordMessageId)) return;
+    if (!discord || order.status !== "paid" || !snowflake(order.discordUserId)) return;
     const tracking = raffleTrackingForAccount(state, order.accountId)
       .filter(item => item.shopOrderId === order.id && item.status !== "pending_verification" && item.orderNumber);
     if (!tracking.length) return;
-    const description = tracking.slice(0, 8).map(item => "• " + safe(item.name) + " · " +
-      item.status.replaceAll("_", " ") + (item.trackingUrl ? " · [Track package](<" + item.trackingUrl + ">)" : "")).join("\n");
-    const digest = createHash("sha256").update(description).digest("hex");
+    // Status-only updates belong to the verified purchaser. Do not include
+    // retailer order numbers, recipient addresses, or carrier tracking details.
+    const groups = new Map();
+    for (const item of tracking) {
+      const label = safe(item.name) + " · " + item.status.replaceAll("_", " ");
+      groups.set(label, (groups.get(label) || 0) + 1);
+    }
+    const lines = [...groups.entries()].sort(([a], [b]) => a.localeCompare(b))
+      .map(([label, count]) => "• " + count + "× " + label);
+    const digest = createHash("sha256").update(lines.join("\n")).digest("hex");
     if (order.raffleTrackingFingerprint === digest) return;
     const account = await findAccount(order.discordUserId);
     if (!account || String(account.id) !== order.accountId) return;
     const dm = await discord.api("/users/@me/channels", "POST", { recipient_id: order.discordUserId });
-    await discord.api("/channels/" + dm.id + "/messages/" + order.discordMessageId, "PATCH", {
-      embeds: [{ title: "Your raffle item tracking", description, color: 0x5865f2 }],
-      components: [row({ type: 2, style: 5, label: "Open app tracking", url: baseUrl + "/?appTab=tracking#my-profile" },
-        { type: 2, style: 5, label: "View order & tracking", url: shopUrl + "?checkout=&order=" + order.id + "#orders" })],
-      allowed_mentions: allowedMentions
-    });
+    const chunks = [];
+    for (const line of lines) {
+      if (!chunks.length || chunks[chunks.length - 1].length + line.length + 1 > 1700) chunks.push(line);
+      else chunks[chunks.length - 1] += "\n" + line;
+    }
+    for (const [index, description] of chunks.entries()) {
+      const nonce = createHash("sha256").update(order.id + ":" + digest + ":" + index).digest("hex").slice(0, 24);
+      await discord.api("/channels/" + dm.id + "/messages", "POST", {
+        content: "**Raffle shipping update** · " + order.id.slice(0, 8) + "\n" + description,
+        allowed_mentions: allowedMentions, nonce, enforce_nonce: true
+      });
+    }
     await store.change(latest => {
-      const current = latest.orders.find(item => item.id === order.id);
+      const current = latest.orders.find(item => item.id === order.id && item.status === "paid");
       if (!current) return;
       current.raffleTrackingFingerprint = digest;
       return true;
@@ -676,7 +689,8 @@ export function createShopDiscord({ store, phraseCodec, baseUrl, findAccount, ge
       const prefix = "**Raffle Shop order confirmed** · " + order.id.slice(0, 8) + "\n";
       const sent = await discord.api("/channels/" + dm.id + "/messages", "POST", {
         content: prefix + summary.join("\n") + "\n**Paid: " + money(order.totalCents) + "**\n**AWARDED " +
-          rafflePointsEarned(order) + (rafflePointsEarned(order) === 1 ? " POINT!**" : " POINTS!**"),
+          rafflePointsEarned(order) + (rafflePointsEarned(order) === 1 ? " POINT!**" : " POINTS!**") +
+          "\n\n**Important – Multiple Raffle Purchases**\nWhen purchasing multiple raffles for the same product, a maximum of 3 orders may be shipped to the same address, and the same payment card may be used for a maximum of 3 orders. Exceeding either limit may result in order cancellations.",
         components: [row({ type: 2, style: 5, label: "View order & tracking", url: shopUrl + "?checkout=&order=" + order.id + "#orders" })],
         allowed_mentions: allowedMentions, nonce: order.id.replaceAll("-", "").slice(0, 24), enforce_nonce: true
       });
