@@ -492,6 +492,16 @@ test("raffle shipment parsing requires the exact packaged product and rejects mu
   assert.equal(shipment.productId, product.id);
   assert.equal(shipment.status, "shipped");
   assert.match(shipment.trackingUrl, /ups\.com/);
+  const [delivered] = identifyRaffleShipment({
+    ...mail, subject: "Your order was delivered - Order #123456789",
+    text: "Elite Trainer Box\nQty: 1"
+  }, [product]);
+  assert.equal(delivered.status, "delivered");
+  assert.equal(delivered.productId, product.id);
+  assert.deepEqual(identifyRaffleShipment({
+    ...mail, subject: "Fwd: " + mail.subject
+  }, [product]), []);
+
   assert.deepEqual(identifyRaffleShipment({
     ...mail, text: mail.text + "\nTracking number: 1Z9999999999999999"
   }, [product]), []);
