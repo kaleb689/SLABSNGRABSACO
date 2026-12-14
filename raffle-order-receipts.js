@@ -17,6 +17,9 @@ export function raffleReceipt(order, baseUrl) {
       ...(subtotal > order.totalCents ? ["Points discount: -" + money(subtotal - order.totalCents)] : []),
       "Total paid: " + money(order.totalCents) + " USD",
       "",
+      "Important – Multiple Raffle Purchases",
+      "When purchasing multiple raffles for the same product, a maximum of 3 orders may be shipped to the same address, and the same payment card may be used for a maximum of 3 orders. Exceeding either limit may result in order cancellations.",
+      "",
       "View your order: " + baseUrl + "/target-raffle-club.html?checkout=&order=" + order.id + "#orders"
     ].join("\n")
   };
