@@ -143,7 +143,7 @@ export function identifyRaffleWin({ subject, sender, text, html, receivedAt }, p
 
 const checkoutSubject = /\b(?:order(?:\s+[\w’'-]+){0,3}\s+(?:confirmed|placed)|order confirmation|thanks? for (?:your (?:order|purchase)|shopping)|thank you for your (?:order|purchase)|purchase (?:confirmed|confirmation|complete(?:d)?)|checkout (?:successful|complete(?:d)?))\b/i;
 const simulatedCheckout = /\b(?:test (?:email|order|checkout|purchase)|sample (?:email|order|checkout|purchase)|not (?:a real|an actual) (?:order|checkout|purchase))\b/i;
-const shippingSubject = /shipp|deliver|transit|on the way|tracking|cancel|package/i;
+const shippingSubject = /shipp|deliver|transit|on (?:its|the) way|arriving today|tracking|cancel|package/i;
 const failedCheckout = /\b(?:cancel(?:l?ed|lation)|payment failed|unconfirmed|not (?:been )?(?:confirmed|placed|completed|successful))\b/i;
 
 function checkoutProductTitle(value) {
@@ -222,6 +222,7 @@ export function identifyRaffleCheckout({ subject, sender, text, html, recipientE
 
 export function identifyRaffleShipment(evidence, products) {
   const { subject, text, html } = evidence;
+  if (/^(?:fw[d]?|re)\s*:/i.test(String(subject || "")) || simulatedCheckout.test(String(subject || "") + " " + String(text || ""))) return [];
   const status = cancellationFromSubject(subject) ? "cancelled" : shippingStatusFromMessage(subject, text);
   if (!status || status === "delivered" && !explicitDeliveryConfirmation(subject, text)) return [];
   const numbers = new Set(Array.from((subject + "\n" + text).matchAll(
@@ -231,8 +232,9 @@ export function identifyRaffleShipment(evidence, products) {
   // Require an item line in the shipment itself. A bare profile/order match cannot identify a parcel.
   if (!checkoutLineItems(String(text || "")).length) return [];
   const tracking = trackingEvidenceFromEmail({ subject, text, html });
-  if (status !== "cancelled" && !tracking.trackingUrl) return [];
-  const trackingNumbers = new Set([tracking.trackingNumber]);
+  // A verified item-specific status notice can omit a carrier link (for
+  // example a delivery confirmation). Prior order verification is still required.
+  const trackingNumbers = new Set(tracking.trackingNumber ? [tracking.trackingNumber] : []);
   const urls = String(html || "").match(/https?:\/\/[^\s"'< >]+/gi) || [];
   for (const part of [...String(text || "").split(/\r?\n/), ...urls]) {
     const match = trackingEvidenceFromEmail({ text: part }).trackingNumber;
@@ -353,7 +355,7 @@ export function createLinkedWinScanner({ store, getSources, authenticate = authe
         const cutoff = Math.max(now - (source.hasRaffleTracking ? 30 : 7) * day, Date.parse(source.sinceAt || "") || 0);
         arm("search");
         const uids = await client.search({
-          since: new Date(cutoff - day), or: ["raffle", "drawing", "lottery", "selected", "winner", "you won", "chosen", "congratulations", "selection", "purchase opportunity", "purchase window", "order", "shopping", "purchase", "checkout", ...(source.hasRaffleTracking ? ["shipped", "delivery", "delivered", "package", "tracking", "cancel"] : [])]
+          since: new Date(cutoff - day), or: ["raffle", "drawing", "lottery", "selected", "winner", "you won", "chosen", "congratulations", "selection", "purchase opportunity", "purchase window", "order", "shopping", "purchase", "checkout", ...(source.hasRaffleTracking ? ["shipped", "delivery", "delivered", "package", "tracking", "cancel", "on its way", "on the way", "arriving today", "in transit"] : [])]
             .map(subject => ({ subject }))
         }, { uid: true });
         if (!uids?.length) return;
@@ -429,6 +431,7 @@ export function createLinkedWinScanner({ store, getSources, authenticate = authe
                   const notices = identifyRaffleShipment(details, products);
                   if (notices.length && await authenticate(message.source, { ...evidence, retailer: notices[0].retailer })) {
                     shipments.push(...notices.map(notice => ({ ...notice, receivedAt: parsed.date.getTime() })));
+                    diagnostics.authenticatedShipments += notices.length;
                   }
                 }
                 if (orders?.length) {
@@ -491,7 +494,7 @@ export function createLinkedWinScanner({ store, getSources, authenticate = authe
     const result = { mailboxes: sources.length, scanned: 0, wins: 0, updated: 0, autoStocked: 0, checkedOut: 0, failures: {},
       failedInboxes: [], scannedAt: null,
       diagnostics: { examined: 0, oversized: 0, parseErrors: 0, notSelection: 0, selectionNotices: 0, possibleNotices: 0, partialInboxes: 0,
-        reconnects: 0, recoveredInboxes: 0, checkoutMatches: 0, authenticatedCheckouts: 0, autoLinkedTracking: 0, failureStages: {} } };
+        reconnects: 0, recoveredInboxes: 0, checkoutMatches: 0, authenticatedCheckouts: 0, autoLinkedTracking: 0, authenticatedShipments: 0, appliedTrackingUpdates: 0, failureStages: {} } };
     progress = { completed: 0, total: sources.length };
     let cursor = 0;
     const checkouts = [];
@@ -578,6 +581,7 @@ export function createLinkedWinScanner({ store, getSources, authenticate = authe
             result.wins += changes.added;
             result.updated += changes.updated;
             result.checkedOut += changes.checkedOut;
+            result.diagnostics.appliedTrackingUpdates += changes.tracked;
             revision = randomUUID();
           }
         } finally {
@@ -594,12 +598,13 @@ export function createLinkedWinScanner({ store, getSources, authenticate = authe
         .reduce((count, checkout) => count + applyRaffleCheckout(state, checkout), 0);
       const autoLinked = autoLinkRaffleTracking(state, completeReceipts);
       const tracked = applyRaffleTrackingEvidence(state, [...checkouts.filter(item => item.orderNumber), ...shipments]);
-      if (autoStocked || checkedOut || tracked || autoLinked) return { autoStocked, checkedOut, autoLinked };
+      if (autoStocked || checkedOut || tracked || autoLinked) return { autoStocked, checkedOut, autoLinked, tracked };
     });
     if (stock) {
       result.autoStocked = stock.autoStocked;
       result.checkedOut += stock.checkedOut;
       result.diagnostics.autoLinkedTracking += stock.autoLinked;
+      result.diagnostics.appliedTrackingUpdates += stock.tracked;
       revision = randomUUID();
     }
     result.scannedAt = new Date().toISOString();
