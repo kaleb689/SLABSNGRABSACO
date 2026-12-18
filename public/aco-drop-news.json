@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "publishedAt": "2026-12-16T14:28:50Z",
-  "summary": "December 16, 2026; review window December 9–16, compared with December 14. Walmart confirms today's drawing entry window 2–3 p.m. PST / 5–6 p.m. EST for listed Pokémon offers; item IDs/caps and event Walmart+ eligibility unverified. Pokémon Center added Flowing Fists US February 2027 shipment estimates, not exact shipment or checkout times. Sam's official four-tin drawing banner/Closed drawings heading readable but item rules/results unavailable. Costco Perfect Order page returns with seven-day membership cap; effective change date unknown. Covered baseline rules otherwise unchanged. Cached/iframe/inaccessible pages and untested local/signed-in stock limit coverage; not exhaustive all-TCG inventory.",
+  "publishedAt": "2026-12-18T14:22:41Z",
+  "summary": "December 18, 2026; review December 11–18, compared with December 16. Walmart December 16 entries now closed; official results deadline December 19, 3 p.m. PST / 6 p.m. EST, not a new opening. Hub tin title now says one tin per order; item identity and effective cap change unverified. No additional covered checkout-rule change or future retailer purchase opening verified. Costco Ascended Heroes inaccessible today; prior seven-day cap not refreshed. Perfect Order/Paldea caps and Flowing Fists February release/shipment context unchanged. Sam's official indexed excerpt corroborates December 18 results, but full panel/rules unavailable; secondary reports mention another December 19 results round and unverified December 18 store restocks. Cached/iframe/inaccessible pages limit coverage; local/signed-in stock untested, not exhaustive all-TCG inventory.",
   "retailers": [
     {
       "id": "target",
-      "coverage": "Compared with December 14: Unova/Binder IDs, past street dates, Out of Stock/final-sale labels and covered drawing/preorder/quantity rules unchanged. No future opening or numeric product cap verified. Weekly-ad extract has no dated product offer; local stock/current drawing panels untested.",
+      "coverage": "Compared with December 16: Unova/Binder identifiers, past street dates and Out of Stock/final-sale labels rechecked, unchanged. Covered drawing/preorder/aggregated-cap rules unchanged. Weekly ad exposes no dated product offer; no future official opening/numeric product cap verified. December 18 in-store report is rumor, not national schedule; local stock untested.",
       "confirmed": [
         {
           "title": "Pokémon Trading Card Game: Unova Heavy Hitters Premium Collection: reference listing, no future opening verified",
@@ -22,7 +22,7 @@
             {
               "title": "Target official Unova Heavy Hitters Premium Collection",
               "url": "https://www.target.com/p/-/A-1013645543",
-              "checkedAt": "2026-12-16T14:26:40Z"
+              "checkedAt": "2026-12-18T14:22:26Z"
             }
           ]
         },
@@ -41,7 +41,7 @@
             {
               "title": "Target official 30th Celebration Binder Collection",
               "url": "https://www.target.com/p/-/A-1010892074",
-              "checkedAt": "2026-12-16T14:26:40Z"
+              "checkedAt": "2026-12-18T14:22:26Z"
             }
           ]
         },
@@ -51,7 +51,7 @@
           "productName": "",
           "sku": "",
           "dropAt": "",
-          "details": "Selection email determines deadline; no universal 24-hour window. Account required, one entry per guest unless item rules permit otherwise. Automated participation and extra-account circumvention prohibited. Shipping-only, separate checkout, possible fees; selection guarantees no inventory/fulfillment. First observed December 9; unchanged against December 14.",
+          "details": "Selection email determines deadline; no universal 24-hour window. Account required, one entry per guest unless item rules permit otherwise. Automated participation and extra-account circumvention prohibited. Shipping-only, separate checkout, possible fees; selection guarantees no inventory/fulfillment. Unchanged against December 16; not a new rule this week.",
           "planningImpact": "For SLABSNGRABSACO planning, follow the actual selection email deadline/timezone and guest allowance. Do not automate participation or multiply entries through profiles.",
           "checks": [
             "Read exact product eligibility, guest cap and email deadline; no entry/account accessed here."
@@ -60,7 +60,7 @@
             {
               "title": "Target Product Launch Drawings",
               "url": "https://www.target.com/help/article/000229295",
-              "checkedAt": "2026-12-16T14:26:40Z"
+              "checkedAt": "2026-12-18T14:22:26Z"
             }
           ]
         },
@@ -79,12 +79,12 @@
             {
               "title": "Target preorder help",
               "url": "https://www.target.com/help/articles/orders-purchases/pre-orders",
-              "checkedAt": "2026-12-16T14:26:40Z"
+              "checkedAt": "2026-12-18T14:22:26Z"
             },
             {
               "title": "Target terms",
               "url": "https://www.target.com/c/terms-conditions/-/N-4sr7l",
-              "checkedAt": "2026-12-16T14:26:40Z"
+              "checkedAt": "2026-12-18T14:22:26Z"
             }
           ]
         }
@@ -95,24 +95,24 @@
     },
     {
       "id": "walmart",
-      "coverage": "Compared with December 14 closed offers: official hub now gives December 16 entry timing for listed Pokémon offers, not guaranteed stock/order. Item IDs, numeric caps, event Walmart+ eligibility and seller detail unverified. General FAQ four-day cached, quantity help three-day cached; covered rules unchanged. Local stock untested.",
+      "coverage": "Compared with December 16 entry window: hub now says Closed drawings with results by December 19, 3 p.m. PST. The tin title now reads 30th Celebration Tin (1 Tin per Order), replacing prior Mini Tin label; exact item identity/cap change date unverified. Event IDs, other caps, seller and Walmart+ eligibility unverified. FAQ rechecked today; quantity help five-day cached. No future entry window verified.",
       "confirmed": [
         {
-          "title": "Confirmed December 16 drawing entry window",
-          "kind": "drop",
-          "productName": "30th Celebration: ETB; Mini Tin 10-count Display; Sylveon ex or Greninja ex Box (random); Ditto Premium Collection; Figure Collection (random); Day/Night UPC (random); Booster Bundle 2-Pack; Sylveon ex + Greninja ex Box Bundle; Poster Collection; Booster Bundle; Mini Tin; Tech Sticker (random). Also Ascended Heroes Mega Tin (random), Ascended Heroes ETB, White Flare Booster Bundle, Winter Mystery Power Box",
+          "title": "December 16 drawings closed; results due December 19",
+          "kind": "listing",
+          "productName": "30th Celebration: Ditto Premium Collection; random Figure Collection; random Day/Night UPC; Booster Bundle 2-Pack; Sylveon ex + Greninja ex Box Bundle; Poster Collection; Booster Bundle; Tin (1 Tin per Order); random Tech Sticker; ETB; Mini Tin 10-count Display; random Sylveon/Greninja Box. Also Ascended Heroes Mega Tin/ETB, White Flare Booster Bundle, Winter Mystery Power Box",
           "sku": "",
-          "dropAt": "December 16, 2026, 2–3 p.m. PST / 5–6 p.m. EST (drawing entry)",
-          "details": "Official hub gives this window for named offers. Item IDs, numeric caps and event Walmart+ requirement unverified. Random single units differ from paired bundles. Entry is not a guaranteed order or publisher release.",
-          "planningImpact": "For SLABSNGRABSACO, check exact offer and allowance before window; keep random singles, display and paired bundles distinct. No selections/plans changed.",
+          "dropAt": "",
+          "details": "Official hub now shows closed entries; results by December 19, 2026, 3 p.m. PST / 6 p.m. EST. This is results timing, not entry/checkout. Tin title says 1 Tin per Order; identity/item ID unverified, so no universal/new cap inferred. Other caps and event Walmart+ eligibility unverified.",
+          "planningImpact": "Follow existing order notices; do not schedule new entries. Do not automatically remap prior Mini Tin label to this tin without verified item ID.",
           "checks": [
-            "Verify current item ID, cap scope, seller, event eligibility and fulfillment before entry."
+            "Verify exact order/event notice, item ID, cap and seller; require new dated official entry announcement."
           ],
           "sources": [
             {
               "title": "Walmart official drawing hub",
               "url": "https://www.walmart.com/shop/collectibles/draw",
-              "checkedAt": "2026-12-16T14:26:40Z"
+              "checkedAt": "2026-12-18T14:22:26Z"
             }
           ]
         },
@@ -131,12 +131,12 @@
             {
               "title": "Walmart drawing FAQ",
               "url": "https://www.walmart.com/help/article/drawing-rules-and-faqs/ca1d27dd99c74b9eafb434f9c4c5a980",
-              "checkedAt": "2026-12-16T14:26:40Z"
+              "checkedAt": "2026-12-18T14:22:26Z"
             },
             {
               "title": "Walmart quantity limits",
               "url": "https://www.walmart.com/help/article/quantity-limits-and-bulk-purchases/825450266d4245b29e242d06a01bd91d",
-              "checkedAt": "2026-12-16T14:26:40Z"
+              "checkedAt": "2026-12-18T14:22:26Z"
             }
           ]
         }
@@ -147,7 +147,7 @@
     },
     {
       "id": "pokemoncenter",
-      "coverage": "Compared with December 14: shipment table updated December 15 00:58 (source timezone unstated) adds Flowing Fists display/PC ETB/six-pack bundle for US/CA/UK in February 2027. Prior table had no TCG rows. Publisher release February 6, 2027 unchanged. Three US offers iframe-only; SKU, live stock/price/caps unverified. Secondary opening/sellout reports separate. Covered preorder/queue/invitation rules unchanged.",
+      "coverage": "Compared with December 16: official February 6, 2027 publisher release and February 2027 US shipment estimates for Flowing Fists display/PC ETB/six-pack bundle unchanged. Shipment table retains December 15 metadata. Three US pages iframe-only; SKU/live stock/price/caps and future opening unverified. Covered preorder/queue/invitation rules unchanged; secondary past-opening claims remain separate.",
       "confirmed": [
         {
           "title": "Flowing Fists: February 6 publisher release, retailer opening unverified",
@@ -164,7 +164,7 @@
             {
               "title": "Pokémon North America official schedule",
               "url": "https://press.pokemon.com/en/Items/Schedule/Pokemon-Trading-Card-Game",
-              "checkedAt": "2026-12-16T14:26:40Z"
+              "checkedAt": "2026-12-18T14:22:26Z"
             }
           ]
         },
@@ -183,7 +183,7 @@
             {
               "title": "Pokémon Center preorder FAQ",
               "url": "https://support.pokemoncenter.com/hc/en-us/articles/24128350732820-Pok%C3%A9mon-Center-Preorder-FAQ",
-              "checkedAt": "2026-12-16T14:26:40Z"
+              "checkedAt": "2026-12-18T14:22:26Z"
             }
           ]
         },
@@ -202,22 +202,22 @@
             {
               "title": "Pokémon Center virtual queue",
               "url": "https://support.pokemoncenter.com/hc/en-us/articles/37286495522452-Pok%C3%A9mon-Center-Virtual-Queue",
-              "checkedAt": "2026-12-16T14:26:40Z"
+              "checkedAt": "2026-12-18T14:22:26Z"
             },
             {
               "title": "Pokémon Center Invite Only FAQ",
               "url": "https://support.pokemoncenter.com/hc/en-us/articles/35134190572564-Pok%C3%A9mon-Center-Invite-Only-FAQ",
-              "checkedAt": "2026-12-16T14:26:40Z"
+              "checkedAt": "2026-12-18T14:22:26Z"
             }
           ]
         },
         {
-          "title": "Flowing Fists added to official shipment estimates",
+          "title": "Flowing Fists shipment estimate unchanged",
           "kind": "listing",
           "productName": "Mega Evolution—Flowing Fists Booster Display Box (36 Packs); Pokémon Center Elite Trainer Box; Booster Bundle (6 Packs)",
           "sku": "",
           "dropAt": "February 2027 estimated US shipment month; not checkout timing",
-          "details": "December 15 table lists three products for US/CA/UK shipping in February 2027, subject to change. Confirmed addition since December 14, not a purchase-limit/checkout rule change or proof of live preorders.",
+          "details": "December 15 table still lists display/PC ETB/six-pack bundle for US/CA/UK shipping in February 2027, subject to change. Unchanged from December 16. This is not checkout timing or proof of live preorders.",
           "planningImpact": "Use estimated month for fulfillment context; actual order notices control individual status.",
           "checks": [
             "Recheck US offer and order notices; February 6 release is not guaranteed delivery."
@@ -226,7 +226,7 @@
             {
               "title": "Pokémon Center estimated preorder dates",
               "url": "https://support.pokemoncenter.com/hc/en-us/articles/4407702295572-Estimated-Preorder-Release-Dates",
-              "checkedAt": "2026-12-16T14:26:40Z"
+              "checkedAt": "2026-12-18T14:22:26Z"
             }
           ]
         }
@@ -237,15 +237,15 @@
     },
     {
       "id": "costco",
-      "coverage": "Compared with December 14: Perfect Order readable again with one unit/membership/every seven days, one transaction, Online Only. Previous edition could not refresh it; do not label newly effective rule. Ascended Heroes seven-day and Paldea daily caps unchanged. 30th ETB/bundle, UPC, figure URLs inaccessible; live price/stock/warehouse availability and future opening unverified.",
+      "coverage": "Compared with December 16: Perfect Order one/membership/seven days and Paldea two/membership/day remain one transaction/Online Only. Ascended Heroes item 2007495 now inaccessible on item and alternate official URLs; prior seven-day cap not refreshed. 30th ETB/bundle/UPC/figure pages also inaccessible. No verified future opening, live price, delivery or warehouse stock; failure is not sellout/rule-change evidence.",
       "confirmed": [
         {
-          "title": "Perfect Order page readable again: seven-day cap",
+          "title": "Perfect Order seven-day cap unchanged",
           "kind": "listing",
           "productName": "Pokémon TCG: Elite Trainer Box + Booster Bundle: Mega Evolution—Perfect Order, 2 Pack",
           "sku": "Costco item number 2007493; URL catalog ID 4201042378; model 10-10691-101",
           "dropAt": "",
-          "details": "Online Only; one transaction, maximum one unit per membership every seven days. Two ETBs plus two Booster Bundles, 30 booster packs. December 14 page inaccessible; effective change date unknown. Live stock/price unverified.",
+          "details": "Online Only; one transaction, maximum one unit per membership every seven days. Two ETBs plus two Booster Bundles, 30 booster packs. Matches December 16. Current price and deliverable inventory unverified.",
           "planningImpact": "Apply exact offer's membership interval; do not inherit Paldea's daily cap or infer drop from page recovery.",
           "checks": [
             "Verify membership purchase history, allowance, price and delivery before planning."
@@ -254,26 +254,7 @@
             {
               "title": "Costco Perfect Order official offer",
               "url": "https://www.costco.com/.product.4201042378.html",
-              "checkedAt": "2026-12-16T14:26:40Z"
-            }
-          ]
-        },
-        {
-          "title": "Ascended Heroes seven-day cap unchanged",
-          "kind": "listing",
-          "productName": "Pokemon 5 Mini Tins + 5 Promo Cards - Ascended Heroes, 2-pack",
-          "sku": "Costco item number 2007495",
-          "dropAt": "",
-          "details": "One transaction, maximum one unit per membership every seven days, unchanged from December 14. Two five-tin boxes, 20 booster packs. Warehouse selector says Unavailable; actual warehouse/deliverable stock and price unverified. No product-level Online Only label verified.",
-          "planningImpact": "For SLABSNGRABSACO planning, use the seven-day membership interval for this exact two-pack, not a daily reset or per-profile allowance. Treat warehouse and shipping availability separately.",
-          "checks": [
-            "Recheck exact membership allowance and purchase history, fulfillment and live price before planning; require dated notice for any future opening."
-          ],
-          "sources": [
-            {
-              "title": "Costco official Ascended Heroes two-pack",
-              "url": "https://www.costco.com/p/-/2007495",
-              "checkedAt": "2026-12-16T14:26:40Z"
+              "checkedAt": "2026-12-18T14:22:26Z"
             }
           ]
         },
@@ -292,7 +273,7 @@
             {
               "title": "Costco Paldea Partners",
               "url": "https://www.costco.com/p/-/pokemon-3-pack-paldea-partners-tins/4000352232",
-              "checkedAt": "2026-12-16T14:26:40Z"
+              "checkedAt": "2026-12-18T14:22:26Z"
             }
           ]
         },
@@ -311,26 +292,26 @@
             {
               "title": "Costco member conditions",
               "url": "https://www.costco.com/f/-/member-privileges-conditions",
-              "checkedAt": "2026-12-16T14:26:40Z"
+              "checkedAt": "2026-12-18T14:22:26Z"
             }
           ]
         }
       ],
       "checks": [
-        "Revalidate inaccessible item pages before applying historical caps: 30th ETB/bundle 2007497, Perfect Order 2007493, UPC 2007501 and reported figure 2007498."
+        "Recheck inaccessible Ascended Heroes 2007495, 30th ETB/bundle 2007497, UPC 2007501 and reported figure 2007498 before assigning current caps or quantities; historical mappings are not live stock."
       ]
     },
     {
       "id": "sams",
-      "coverage": "Compared with December 14: official drawing hub readable with four-tin $34.98 banner and Closed drawings heading. Item cards/FAQ answers unavailable: exact product ID, cap, tier and results deadline unverified. Reported 30th URL inaccessible. Do not transfer Walmart drawing rules. Historical 151 and general returns/Plus covered guidance unchanged; local/signed-in stock untested.",
+      "coverage": "Compared with December 16: direct official hub retains $34.98 four-tin banner/Closed drawings, no readable cards/FAQ answers. Official indexed classType=REGULAR URL excerpt names 30th Celebration and December 18 7 p.m. PST results, but direct page does not expose those details. Secondary source reports December 18 and 19 rounds; event-specific results/caps/tier remain incompletely verified. Reported 984340698 URL inaccessible. 151/returns/Plus baselines unchanged; local/signed-in stock untested.",
       "confirmed": [
         {
-          "title": "Official four-tin drawing banner and closed heading",
+          "title": "Four-tin drawing hub unchanged; full event rules unavailable",
           "kind": "listing",
           "productName": "Four-mini-tin drawing offer (exact 30th identity not independently verified)",
           "sku": "",
           "dropAt": "",
-          "details": "Official hub offers chance to purchase four tins for $34.98 and displays Closed drawings. Item cards/FAQ answers not exposed; no verified item ID, cap/interval, membership tier, entry window or results time. Not evidence of a new checkout rule.",
+          "details": "Official hub still offers chance to purchase four tins for $34.98 with Closed drawings heading. Direct item cards/FAQ answers unavailable: no verified item ID, numeric cap/interval, membership tier, entry window or full event results panel. Do not treat banner as an open drawing.",
           "planningImpact": "Treat as verification lead; do not infer fresh entry from banner wording or apply historical 151/Walmart terms.",
           "checks": [
             "Read official product panel/rules for identity, entry status, results time, quantity scope and tier."
@@ -339,7 +320,12 @@
             {
               "title": "Sam's official drawing hub",
               "url": "https://www.samsclub.com/shop/collectibles/draw",
-              "checkedAt": "2026-12-16T14:26:40Z"
+              "checkedAt": "2026-12-18T14:22:26Z"
+            },
+            {
+              "title": "Official indexed variant; direct extract still incomplete",
+              "url": "https://www.samsclub.com/shop/collectibles/draw?classType=REGULAR",
+              "checkedAt": "2026-12-18T14:22:26Z"
             }
           ]
         },
@@ -358,7 +344,7 @@
             {
               "title": "Sam's historical 151 listing",
               "url": "https://www.samsclub.com/ip/pokemon-4-mini-tins-4-promo-cards-bundle/17593918944",
-              "checkedAt": "2026-12-16T14:26:40Z"
+              "checkedAt": "2026-12-18T14:22:26Z"
             }
           ]
         },
@@ -377,12 +363,12 @@
             {
               "title": "Sam's returns",
               "url": "https://help.samsclub.com/app/answers/detail/a_id/4072",
-              "checkedAt": "2026-12-16T14:26:40Z"
+              "checkedAt": "2026-12-18T14:22:26Z"
             },
             {
               "title": "Sam's membership/shipping terms",
               "url": "https://help.samsclub.com/app/answers/detail/a_id/4075/~/terms-and-conditions---sams-club",
-              "checkedAt": "2026-12-16T14:26:40Z"
+              "checkedAt": "2026-12-18T14:22:26Z"
             }
           ]
         }
@@ -395,101 +381,141 @@
   "rumors": [
     {
       "retailer": "pokemoncenter",
-      "title": "Reported December 14 Flowing Fists opening/sellout not independently verified",
+      "title": "Past Flowing Fists preorder reports do not verify a future opening",
       "kind": "rumor",
-      "productName": "Flowing Fists display, Pokémon Center ETB, six-pack Booster Bundle",
+      "productName": "Flowing Fists display, PC ETB, six-pack bundle",
       "sku": "",
       "dropAt": "",
-      "details": "PokeInsider now reports December 14 preorders opened and sold out, replacing earlier predictions. Reported display/ETB/bundle caps 1/2/3 remain unverified, including scope. Official shipment-table addition confirms February estimates, not current stock or the exact past opening. Three US product URLs iframe-only; URL identifiers are not verified SKUs.",
-      "planningImpact": "Verification only; do not assign unverified quantities, timing or current inventory to SLABSNGRABSACO selections or plans.",
+      "details": "Secondary December 14 reports give display/ETB/bundle caps 1/2/3 and later sellout labels. Current US product URLs iframe-only; SKU identities, cap scopes and live preorder status not verified. No confirmed additional opening.",
+      "planningImpact": "Verification only; do not assign unverified stock, quantities or timing to SLABSNGRABSACO selections or plans.",
       "checks": [
-        "Check exact US live preorder status, SKU, item price/cap scope and dated official notice; do not interpret queue as a restock."
+        "Read exact US offer for SKU, current preorder option and cap; follow queue/cart rules."
       ],
       "sources": [
         {
-          "title": "PokeInsider opening/sellout report; secondary",
+          "title": "PokemonRestocks December 14 report; secondary mirror",
+          "url": "https://teapawt.net/PokemonRestocks/status/2132528309858664667",
+          "checkedAt": "2026-12-18T14:22:26Z"
+        },
+        {
+          "title": "PokeInsider later sellout labels; secondary",
           "url": "https://pokeinsider.com/pokemon-restock-tracker/",
-          "checkedAt": "2026-12-16T14:26:40Z"
+          "checkedAt": "2026-12-18T14:22:26Z"
         },
         {
-          "title": "Reported US offer URL; iframe-only",
+          "title": "Reported official URL; iframe-only",
           "url": "https://www.pokemoncenter.com/product/10-10728-117",
-          "checkedAt": "2026-12-16T14:26:40Z"
+          "checkedAt": "2026-12-18T14:22:26Z"
         },
         {
-          "title": "Reported US offer URL; iframe-only",
+          "title": "Reported official URL; iframe-only",
           "url": "https://www.pokemoncenter.com/product/10-10739-112",
-          "checkedAt": "2026-12-16T14:26:40Z"
+          "checkedAt": "2026-12-18T14:22:26Z"
         },
         {
-          "title": "Reported US offer URL; iframe-only",
+          "title": "Reported official URL; iframe-only",
           "url": "https://www.pokemoncenter.com/product/10-10740-108",
-          "checkedAt": "2026-12-16T14:26:40Z"
+          "checkedAt": "2026-12-18T14:22:26Z"
         }
       ]
     },
     {
       "retailer": "costco",
-      "title": "Reported December 15 UPC queue is past, no next opening verified",
+      "title": "December 17 Ascended Heroes queue report; official page inaccessible",
       "kind": "rumor",
-      "productName": "Reported 30th Celebration Day/Night UPC two-pack",
+      "productName": "Reported Ascended Heroes Mini Tins two-pack",
       "sku": "",
       "dropAt": "",
-      "details": "Restockd reports December 15 queue started 6:25 p.m. EST and event ended 7:30 p.m. EST. Official UPC page inaccessible; reported item 2007501, live price/stock/cap and another opening unverified.",
-      "planningImpact": "Verification only; do not assign unverified quantities, timing or current inventory to SLABSNGRABSACO selections or plans.",
+      "details": "Restockd reports an earlier December 17 cancellation/postponement and later queue from 6:32 to 7 p.m. EST. Reported price $86.99/item 2007495 not revalidated today. December 16 edition verified seven-day membership interval; current cap not refreshed. No future opening verified.",
+      "planningImpact": "Verification only; do not assign unverified stock, quantities or timing to SLABSNGRABSACO selections or plans.",
       "checks": [
-        "Recheck official item identity, membership interval and shipping/warehouse availability; require new dated official timing."
+        "Recheck readable official item, cap interval, membership and fulfillment; do not extrapolate another drop from prior queue timing."
       ],
       "sources": [
         {
-          "title": "Restockd December 15 report; secondary",
+          "title": "Restockd December 17 reports; secondary",
           "url": "https://restockd.app/pokemon-news",
-          "checkedAt": "2026-12-16T14:26:40Z"
+          "checkedAt": "2026-12-18T14:22:26Z"
         },
         {
-          "title": "UPC official catalog URL; inaccessible",
-          "url": "https://www.costco.com/.product.4201063569.html",
-          "checkedAt": "2026-12-16T14:26:40Z"
+          "title": "Official item URL; inaccessible",
+          "url": "https://www.costco.com/p/-/2007495",
+          "checkedAt": "2026-12-18T14:22:26Z"
+        },
+        {
+          "title": "Alternate official URL; inaccessible",
+          "url": "https://www.costco.com/.product.2007495.html",
+          "checkedAt": "2026-12-18T14:22:26Z"
         }
       ]
     },
     {
       "retailer": "sams",
-      "title": "Reported 30th drawing closed; results reportedly December 18",
+      "title": "Reported results December 18 and 19: match the actual event",
       "kind": "rumor",
       "productName": "Reported 30th Celebration 4 Mini Tins + Promo Cards",
       "sku": "",
       "dropAt": "",
-      "details": "Restockd reports December 15 entry close 7 p.m. PST / 10 p.m. EST. Cardboard Alpha reports closed entries and results by December 18, 7 p.m. PST / 10 p.m. EST. Other secondary reports give limit two and membership required; exact cap scope/tier/automatic-order terms not verified. Official hub only exposes generic $34.98 four-tin banner/closed heading; reported item 984340698 URL inaccessible.",
-      "planningImpact": "Verification only; do not assign unverified quantities, timing or current inventory to SLABSNGRABSACO selections or plans.",
+      "details": "Cardboard Alpha now reports two closed drawings with results December 18 and December 19, each 7 p.m. PST / 10 p.m. EST. Official indexed excerpt corroborates December 18 wording, but direct hub lacks full cards. Exact event identity, cap, tier and automatic-order terms remain unverified. Reported item 984340698 URL inaccessible.",
+      "planningImpact": "Verification only; do not assign unverified stock, quantities or timing to SLABSNGRABSACO selections or plans.",
       "checks": [
-        "Previously entered members should verify actual official results/order notice and deadline. Require readable event rules for cap, membership tier, payment and fulfillment; do not assume Walmart terms apply."
+        "Previously entered members should check their actual official event/order notice; do not treat results dates as entry windows or assume Walmart terms."
       ],
       "sources": [
         {
-          "title": "Restockd December 15 close report; secondary",
-          "url": "https://restockd.app/pokemon-news",
-          "checkedAt": "2026-12-16T14:26:40Z"
-        },
-        {
-          "title": "Cardboard Alpha results report; secondary",
+          "title": "Cardboard Alpha two-round results report; secondary",
           "url": "https://cardboardalpha.com/drops/retailers/samsclub",
-          "checkedAt": "2026-12-16T14:26:40Z"
+          "checkedAt": "2026-12-18T14:22:26Z"
         },
         {
-          "title": "PokemonRestocks cap report; secondary mirror",
-          "url": "https://www.sotwe.com/pokemonrestocks?lang=en",
-          "checkedAt": "2026-12-16T14:26:40Z"
+          "title": "Official indexed variant; direct incomplete",
+          "url": "https://www.samsclub.com/shop/collectibles/draw?classType=REGULAR",
+          "checkedAt": "2026-12-18T14:22:26Z"
         },
         {
-          "title": "Official Sam's drawing page; incomplete extract",
-          "url": "https://www.samsclub.com/shop/collectibles/draw",
-          "checkedAt": "2026-12-16T14:26:40Z"
-        },
-        {
-          "title": "Reported 30th item URL; inaccessible",
+          "title": "Reported item URL; inaccessible",
           "url": "https://www.samsclub.com/ip/984340698",
-          "checkedAt": "2026-12-16T14:26:40Z"
+          "checkedAt": "2026-12-18T14:22:26Z"
+        }
+      ]
+    },
+    {
+      "retailer": "target",
+      "title": "Unverified December 18 in-store restock report",
+      "kind": "rumor",
+      "productName": "Reported Pokémon 30th Celebration assortment",
+      "sku": "",
+      "dropAt": "",
+      "details": "CartTactic explicitly labels December 18 store-restock claims as rumor, including Target, with ETBs expected. It found no store announcement or hour. No local assortment, SKU, cap or tier verified here.",
+      "planningImpact": "Verification only; do not assign unverified stock, quantities or timing to SLABSNGRABSACO selections or plans.",
+      "checks": [
+        "Confirm exact store/club, shelf item number, current stock, local date/hour and posted cap before travel; allocations and reports are not shelf guarantees."
+      ],
+      "sources": [
+        {
+          "title": "CartTactic December 18 rumor update; secondary",
+          "url": "https://carttactic.com/news-pokemon-30th-celebration-restocks/",
+          "checkedAt": "2026-12-18T14:22:26Z"
+        }
+      ]
+    },
+    {
+      "retailer": "sams",
+      "title": "Unverified December 18 in-store restock report",
+      "kind": "rumor",
+      "productName": "Reported Pokémon 30th Celebration assortment",
+      "sku": "",
+      "dropAt": "",
+      "details": "CartTactic explicitly labels December 18 store-restock claims as rumor, including Sam's Club, with mini-tin bundles reported. It found no store announcement or hour. No local assortment, SKU, cap or tier verified here.",
+      "planningImpact": "Verification only; do not assign unverified stock, quantities or timing to SLABSNGRABSACO selections or plans.",
+      "checks": [
+        "Confirm exact store/club, shelf item number, current stock, local date/hour and posted cap before travel; allocations and reports are not shelf guarantees."
+      ],
+      "sources": [
+        {
+          "title": "CartTactic December 18 rumor update; secondary",
+          "url": "https://carttactic.com/news-pokemon-30th-celebration-restocks/",
+          "checkedAt": "2026-12-18T14:22:26Z"
         }
       ]
     }
