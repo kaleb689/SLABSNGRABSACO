@@ -6,8 +6,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Raffle Shop | SLABSNGRABSACO</title>
   <link rel="stylesheet" href="/target-raffle-club.css">
-  <link rel="stylesheet" href="/raffle-shop.css?v=4">
-  <script type="module" src="/target-raffle-club-page.js?v=12"></script>
+  <link rel="stylesheet" href="/raffle-shop.css?v=5">
+  <script type="module" src="/target-raffle-club-page.js?v=13"></script>
 </head>
 <body>
   <header class="top">
@@ -18,28 +18,34 @@
     <h1 id="page-title">Raffle Shop</h1>
     <p id="message" role="status" aria-live="polite"></p>
     <section id="checkout-signin" class="queue-panel" aria-labelledby="checkout-account-title" hidden>
-      <h2 id="checkout-account-title">Your checkout account</h2>
-      <button id="checkout-discord-login" type="button">Sign in with Discord</button>
-      <form id="checkout-register" class="shop-form">
-        <label>Email <input name="email" type="email" autocomplete="email" required></label>
-        <label>Password <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="200" required></label>
-        <label><input name="age18Confirmed" type="checkbox" required> I confirm I am 18 or older.</label>
-        <div class="shop-actions">
-          <button id="checkout-verify" class="secondary" type="button">Verify Discord</button>
+      <div class="raffle-account-intro">
+        <h2 id="checkout-account-title">Create your free raffle account</h2>
+        <p>No ACO membership, payment card or shipping setup is required to create an account.</p>
+      </div>
+      <div id="checkout-signup">
+        <p id="checkout-step" class="raffle-step">Step 1 of 2 · Connect Discord</p>
+        <button id="checkout-verify" type="button">Continue with Discord</button>
+        <form id="checkout-register" class="shop-form" hidden>
+          <label>Email <input name="email" type="email" inputmode="email" autocapitalize="none" spellcheck="false" autocomplete="email" required></label>
+          <label>Password <input id="checkout-password" name="password" type="password" autocomplete="new-password" minlength="12" maxlength="200" aria-describedby="checkout-password-help" required></label>
+          <p id="checkout-password-help" class="raffle-password-help">Use at least 12 characters.</p>
+          <label class="raffle-check"><input id="checkout-show-password" type="checkbox"> Show password</label>
+          <label class="raffle-check"><input name="age18Confirmed" type="checkbox" required> I confirm I am 18 or older.</label>
           <button id="checkout-create" type="submit" disabled>Create account</button>
-        </div>
-      </form>
+        </form>
+      </div>
       <details id="checkout-login">
         <summary>Already have an account? Sign in</summary>
+        <button id="checkout-discord-login" type="button">Sign in with Discord</button>
         <form id="checkout-login-form" class="shop-form">
-          <label>Email <input name="email" type="email" autocomplete="email" required></label>
+          <label>Email <input name="email" type="email" inputmode="email" autocapitalize="none" spellcheck="false" autocomplete="username" required></label>
           <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
-          <button type="submit">Sign in</button>
+          <button class="secondary" type="submit">Sign in with email</button>
         </form>
       </details>
-      <button id="checkout-connect" class="secondary" type="button" hidden>Connect Discord</button>
+      <button id="checkout-connect" type="button" hidden>Connect Discord to continue</button>
     </section>
-    <p id="access" hidden>Sign in and link Discord in <a href="/#my-profile">My Profile</a> to buy and view orders.</p>
+
     <section id="store" class="queue-panel" aria-labelledby="store-title">
       <div class="queue-head"><h2 id="store-title">Store</h2><button id="refresh" class="secondary" type="button">Refresh</button></div>
       <div class="shop-tools">

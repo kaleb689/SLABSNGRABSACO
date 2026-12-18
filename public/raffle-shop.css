@@ -59,3 +59,30 @@
   .shop-cart-line input[type=number] { width: 64px; }
   .shop-cart-line button { flex: 1; }
 }
+
+/* Shared mobile-first account panel for storefront and Discord checkout links. */
+#checkout-signin { max-width: 520px; margin: 16px auto 24px; padding: 24px; }
+#checkout-signin h2 { font-size: clamp(23px, 5vw, 30px); line-height: 1.15; margin: 0 0 8px; }
+#checkout-signin p { margin: 0 0 16px; }
+#checkout-signin .raffle-step { font-weight: 750; color: #87e9ed; margin-top: 22px; }
+#checkout-signin .shop-form { display: grid; gap: 12px; margin: 12px 0 0; }
+#checkout-signin label { font-weight: 650; }
+#checkout-signin input:not([type=checkbox]) { font-size: 16px; min-height: 48px; padding: 12px; }
+#checkout-signin button { min-height: 48px; width: 100%; font-size: 16px; }
+#checkout-signin .raffle-check { display: flex; align-items: center; min-height: 44px; gap: 10px; }
+#checkout-signin input[type=checkbox] { width: 20px; height: 20px; flex: 0 0 20px; accent-color: #47e1e6; }
+#checkout-signin .raffle-password-help { font-size: 13px; margin: -6px 0 0; }
+#checkout-signin details { margin: 22px 0 0; border-top: 1px solid #29465a; padding-top: 10px; }
+#checkout-signin summary { min-height: 44px; padding: 10px 0; color: #b4f8ff; }
+#checkout-discord-login { margin-top: 8px; }
+@media (max-width: 600px) {
+  .shop { padding: 20px 12px 48px; }
+  .shop h1 { font-size: 32px; }
+  #checkout-signin { padding: 18px; border-radius: 16px; }
+  #checkout-signin .raffle-account-intro p { font-size: 14px; }
+  .top { padding: 10px 12px; gap: 8px; }
+  .brand { font-size: 13px; gap: 8px; }
+  .brand img { width: 36px; height: 36px; }
+}
+
+#checkout-signin [hidden] { display: none !important; }
