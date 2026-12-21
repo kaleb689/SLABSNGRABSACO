@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { simpleParser } from "mailparser";
 import { protectImapClient, mailboxFailureReason } from "./mailbox-sync.js";
 import { nextDayEasternExpiration } from "./raffle-shop-expiration.js";
-import { importShopAllocation, ShopError, winPhraseEnvelope, applyRaffleCheckout } from "./raffle-shop-store.js";
+import { importShopAllocation, ShopError, winPhraseEnvelope, applyRaffleCheckout, publicProductDetails } from "./raffle-shop-store.js";
 
 import { applyRaffleTrackingEvidence, autoLinkRaffleTracking, retailerOrderNumber } from "./raffle-item-tracking.js";
 import { trackingEvidenceFromEmail } from "./carrier-tracking.js";
@@ -189,14 +189,17 @@ export function identifyRaffleCheckout({ subject, sender, text, html, recipientE
     if (sku) linkedSkus.add(sku);
   }
   const retailerProducts = products.filter(product => normalize(product.retailer) === normalize(retailer));
+  const productTitles = new Map(retailerProducts.map(product => {
+    const publicTitle = publicProductDetails(product).name;
+    return [product.id, [...new Set([product.name, publicTitle].filter(Boolean).map(checkoutProductTitle))]];
+  }));
   const itemQuantities = new Map();
   for (const { titles, quantity } of checkoutLineItems(orderText)) {
-    const exact = retailerProducts.filter(product => titles.includes(checkoutProductTitle(product.name)));
-    const candidates = exact.length ? exact : retailerProducts.filter(product => {
-      const name = checkoutProductTitle(product.name);
-      // A distinctive catalog title may end mid-word if the owner shortened it.
-      return name.length >= 16 && name.split(" ").length >= 4 && titles.some(title => title.startsWith(name));
-    });
+    const exact = retailerProducts.filter(product => productTitles.get(product.id).some(name => titles.includes(name)));
+    // A distinctive catalog title may end mid-word if the owner shortened it.
+    const candidates = exact.length ? exact : retailerProducts.filter(product =>
+      productTitles.get(product.id).some(name =>
+        name.length >= 16 && name.split(" ").length >= 4 && titles.some(title => title.startsWith(name))));
     if (candidates.length === 1) {
       const id = candidates[0].id;
       itemQuantities.set(id, (itemQuantities.get(id) || 0) + quantity);

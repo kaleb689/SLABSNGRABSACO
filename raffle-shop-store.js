@@ -30,6 +30,7 @@ export function createShopStore(dataDir) {
       if (state.version !== 1 || tables.some(table => !Array.isArray(state[table]))) {
         throw new Error("Invalid raffle shop data");
       }
+      for (const product of state.products) product.name = shopProductName(product);
       return state;
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
@@ -198,13 +199,14 @@ export function shopProductUrl(product) {
     ? "https://www.target.com/p/-/A-" + product.sku : "";
 }
 
-function publicProductDetails(product) {
+function shopProductName(product) {
+  const titles = product.retailer?.trim().toLowerCase() === "target" && targetCatalogTitles.get(product.sku);
+  return titles && product.name?.toUpperCase() === titles[0].toUpperCase() ? titles[1] : product.name;
+}
+
+export function publicProductDetails(product) {
   if (product.retailer?.trim().toLowerCase() !== "target" || !/^\d{8,10}$/.test(product.sku)) return {};
-  const titles = targetCatalogTitles.get(product.sku);
-  return {
-    name: product.name === titles?.[0] ? titles[1] : product.name,
-    productUrl: shopProductUrl(product)
-  };
+  return { name: shopProductName(product), productUrl: shopProductUrl(product) };
 }
 
 export function shopCatalog(state, now = Date.now(), { includeSoldOut = false } = {}) {
@@ -280,6 +282,7 @@ export function saveShopSetting(state, table, input, id = randomUUID()) {
     }
     const checkoutLimit = input.checkoutLimit ?? current?.checkoutLimit;
     Object.assign(row, { sku, retailer, shipping, imageUrl, ...(checkoutLimit === undefined ? {} : { checkoutLimit }), ...(productUrl ? { productUrl } : {}), categoryId: input.categoryId, priceCents: input.priceCents });
+    row.name = shopProductName(row);
   }
   if (table === "discounts") {
     const { scope, kind, targetId, startsAt, endsAt } = input;

@@ -428,6 +428,20 @@ test("checkout line items match shortened catalog names across products and excl
   }, products).map(item => item.productId), ["shanks"]);
 });
 
+test("Target confirmation links the exact Day UPC title when the shop has its old short name", () => {
+  const dayUpc = { ...product, id: "day-upc", sku: "1012850570", name: "30TH UPC DAY" };
+  const nightUpc = { ...product, id: "night-upc", sku: "1012850572",
+    name: "Pokémon Trading Card Game: 30th Celebration Ultra-Premium Collection- Night" };
+  const mail = { ...message, subject: "Thanks for your order!",
+    recipientEmail: "winner@example.test", messageId: "<upc-checkout@example.test>",
+    text: "Order #123456789012345\nPokémon Trading Card Game: 30th Celebration\nUltra-Premium Collection- Day\nQty: 1" };
+  const matches = identifyRaffleCheckout(mail, [dayUpc, nightUpc]);
+  assert.deepEqual(matches.map(({ productId, quantity, verifiedLineItem, orderNumber }) =>
+    ({ productId, quantity, verifiedLineItem, orderNumber })), [
+    { productId: "day-upc", quantity: 1, verifiedLineItem: true, orderNumber: "123456789012345" }
+  ]);
+});
+
 test("Target's order-number colon and wrapped item title preserve the purchased quantity", () => {
   const vinsmoke = { ...product, sku: "1012438500",
     name: "One Piece Card Game: Vinsmoke Sanji/Charlotte Pudding - Illustration Box IB-09" };
