@@ -76,7 +76,6 @@ export function autoLinkRaffleTracking(state, receipts) {
     const ownerAlreadyLinked = items.some(item => sameItem(item) && item.unit.raffleTracking?.orderNumber === receipt.orderNumber);
     if (ownerAlreadyLinked) continue;
     const matches = items.filter(item => sameItem(item) && !item.unit.raffleTracking &&
-      (item.order.phraseDeliveredIds?.includes(item.unit.id) || item.order.discordDeliveredAt) &&
       receipt.receivedAt >= (item.order.paidAt || item.order.createdAt) &&
       receipt.receivedAt < Date.parse(item.win.expiresAt));
     if (!matches.length) continue;
