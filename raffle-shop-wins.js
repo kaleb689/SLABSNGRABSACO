@@ -357,10 +357,14 @@ export function createLinkedWinScanner({ store, getSources, authenticate = authe
         const now = Date.now();
         const cutoff = Math.max(now - (source.hasRaffleTracking ? 30 : 7) * day, Date.parse(source.sinceAt || "") || 0);
         arm("search");
-        const uids = await client.search({
-          since: new Date(cutoff - day), or: ["raffle", "drawing", "lottery", "selected", "winner", "you won", "chosen", "congratulations", "selection", "purchase opportunity", "purchase window", "order", "shopping", "purchase", "checkout", ...(source.hasRaffleTracking ? ["shipped", "delivery", "delivered", "package", "tracking", "cancel", "on its way", "on the way", "arriving today", "in transit"] : [])]
-            .map(subject => ({ subject }))
-        }, { uid: true });
+        const orderSubjects = ["order", "shopping", "purchase", "checkout", "shipped", "delivery", "delivered",
+          "package", "tracking", "cancel", "on its way", "on the way", "arriving today", "in transit"];
+        const orderTerms = (source.hasRaffleTracking ? orderSubjects : orderSubjects.slice(0, 4)).map(subject => ({ subject }));
+        const terms = source.trackingRecipients
+          ? source.trackingRecipients.map(to => ({ to }))
+          : [...["raffle", "drawing", "lottery", "selected", "winner", "you won", "chosen", "congratulations",
+            "selection", "purchase opportunity", "purchase window"].map(subject => ({ subject })), ...orderTerms];
+        const uids = await client.search({ since: new Date(cutoff - day), or: terms }, { uid: true });
         if (!uids?.length) return;
         // Prioritize the newest messages; retain successful reads if an inbox later times out.
         const newest = [...uids].filter(uid => !completed.has("uid:" + uid))
@@ -378,7 +382,8 @@ export function createLinkedWinScanner({ store, getSources, authenticate = authe
             const subject = row.envelope?.subject;
             if (!subject) return true;
             const sender = row.envelope.from?.[0]?.address;
-            const couldBeWin = /raffle|draw|lottery|select|winner|won|chosen|congratulations|purchase opportunity|purchase window/i.test(subject);
+            const couldBeWin = !source.trackingRecipients &&
+              /raffle|draw|lottery|select|winner|won|chosen|congratulations|purchase opportunity|purchase window/i.test(subject);
             const couldBeCheckout = checkoutSubject.test(subject) && !failedCheckout.test(subject);
             if ((!sender || retailerForSender(sender)) && (couldBeWin || couldBeCheckout ||
                 (source.hasRaffleTracking && shippingSubject.test(subject)))) return true;
@@ -391,14 +396,15 @@ export function createLinkedWinScanner({ store, getSources, authenticate = authe
           }
           const eligible = recent.filter(row => Number.isFinite(row.size) && row.size <= maxNoticeBytes);
           if (!eligible.length) continue;
-          for (let start = 0; start < eligible.length; start += bodyBatchSize) {
+          const fetchBatchSize = source.trackingRecipients ? 1 : bodyBatchSize;
+          for (let start = 0; start < eligible.length; start += fetchBatchSize) {
             const batch = [];
             let fetchFailure;
             arm("fetch_messages");
             try {
               // Drain the small IMAP response first; parsing and DNS verification
               // must not hold the async FETCH iterator open or stall the socket.
-              for await (const message of client.fetch(eligible.slice(start, start + bodyBatchSize).map(row => row.uid),
+              for await (const message of client.fetch(eligible.slice(start, start + fetchBatchSize).map(row => row.uid),
                 { uid: true, source: true, envelope: true, internalDate: true }, { uid: true })) {
                 batch.push(message);
                 arm("fetch_messages");
@@ -492,8 +498,15 @@ export function createLinkedWinScanner({ store, getSources, authenticate = authe
     const sources = await getSources();
     const { products, wins = [], allocations = [] } = await store.read();
     const trackingWinIds = new Set(allocations.filter(unit => unit.source === "linked-imap" && unit.status === "sold").map(unit => unit.sourceId));
-    const trackingMailboxes = new Set(wins.filter(win => trackingWinIds.has(win.id))
-      .flatMap(win => [emailAddress(win.mailboxEmail), emailAddress(win.recipientEmail)]).filter(Boolean));
+    const trackingRecipientsByMailbox = new Map();
+    for (const win of wins) {
+      const recipient = emailAddress(win.recipientEmail);
+      if (!recipient || !trackingWinIds.has(win.id)) continue;
+      for (const mailbox of new Set([emailAddress(win.mailboxEmail), recipient].filter(Boolean))) {
+        if (!trackingRecipientsByMailbox.has(mailbox)) trackingRecipientsByMailbox.set(mailbox, new Set());
+        trackingRecipientsByMailbox.get(mailbox).add(recipient);
+      }
+    }
     const result = { mailboxes: sources.length, scanned: 0, wins: 0, updated: 0, autoStocked: 0, checkedOut: 0, failures: {},
       failedInboxes: [], scannedAt: null,
       diagnostics: { examined: 0, oversized: 0, parseErrors: 0, notSelection: 0, selectionNotices: 0, possibleNotices: 0, partialInboxes: 0,
@@ -511,8 +524,9 @@ export function createLinkedWinScanner({ store, getSources, authenticate = authe
           const matches = [];
           const mailboxCheckouts = [];
           const mailboxShipments = [];
+          const trackingRecipients = trackingRecipientsByMailbox.get(emailAddress(source.mailboxEmail));
           try {
-            await scanSource({ ...source, hasRaffleTracking: trackingMailboxes.has(emailAddress(source.mailboxEmail)) },
+            await scanSource({ ...source, hasRaffleTracking: Boolean(trackingRecipients) },
               products, matches, mailboxCheckouts, mailboxShipments, result.diagnostics);
             completeReceipts.push(...mailboxCheckouts);
             result.scanned++;
@@ -527,6 +541,23 @@ export function createLinkedWinScanner({ store, getSources, authenticate = authe
               reason
             });
             if (matches.length) result.diagnostics.partialInboxes++;
+            if (trackingRecipients?.size && reason === "connection_timeout") {
+              // Complete an independent receipt search for the sold wins. A partial
+              // result cannot establish that there is only one matching receipt.
+              const focusedReceipts = [];
+              const focusedShipments = [];
+              try {
+                await scanSourceOnce({ ...source, hasRaffleTracking: true, trackingRecipients: [...trackingRecipients] },
+                  products, [], focusedReceipts, focusedShipments, result.diagnostics, new Set());
+                const receipts = focusedReceipts.filter(receipt => trackingRecipients.has(receipt.recipientEmail));
+                completeReceipts.push(...receipts);
+                mailboxCheckouts.push(...receipts);
+                mailboxShipments.push(...focusedShipments.filter(notice => trackingRecipients.has(notice.recipientEmail)));
+                result.diagnostics.recoveredTrackingInboxes = (result.diagnostics.recoveredTrackingInboxes || 0) + 1;
+              } catch {
+                result.diagnostics.failedTrackingInboxes = (result.diagnostics.failedTrackingInboxes || 0) + 1;
+              }
+            }
           }
           checkouts.push(...mailboxCheckouts);
           shipments.push(...mailboxShipments);
